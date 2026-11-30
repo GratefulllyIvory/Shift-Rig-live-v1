@@ -7,6 +7,7 @@ extends RefCounted
 # top, is one continuous chart.
 
 const TEX := 256
+const _SiliconSwatch := preload("res://ugc/silicon_swatch.gd")
 # The circle sits on the upper notch. Stretch is shifted up by one notch:
 # the top is twice as wide, the middle notch is twice as tall, the lower
 # notch is three times as tall, and the bottom is four times as tall.
@@ -250,6 +251,7 @@ static func albedo_image(mat: Material) -> Image:
 
 # The picture copy should store: the albedo texture tinted by albedo_color,
 # or a flat image of that color when the material has no texture.
+# Silicon shaders have no albedo slot, so the copy bakes the look they draw.
 static func material_image(mat: Material) -> Image:
 	if mat == null:
 		return null
@@ -259,7 +261,39 @@ static func material_image(mat: Material) -> Image:
 		if image == null:
 			return _filled_image(base.albedo_color)
 		return _tint_image(image, base.albedo_color)
-	return albedo_image(mat)
+	var picture: Image = albedo_image(mat)
+	if picture != null:
+		return picture
+	return _SiliconSwatch.from_material(mat)
+
+
+static func has_clear_alpha(image: Image) -> bool:
+	if image == null or image.is_empty():
+		return false
+	var samples := 0
+	var clear := 0
+	var step_x := maxi(int(image.get_width() / 8), 1)
+	var step_y := maxi(int(image.get_height() / 8), 1)
+	var y := 0
+	while y < image.get_height():
+		var x := 0
+		while x < image.get_width():
+			samples += 1
+			if image.get_pixel(x, y).a < 0.92:
+				clear += 1
+			x += step_x
+		y += step_y
+	return samples > 0 and clear * 2 >= samples
+
+
+static func _apply_alpha(mat: BaseMaterial3D, image: Image) -> void:
+	if mat == null:
+		return
+	if has_clear_alpha(image):
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	else:
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
 
 
 static func _filled_image(color: Color) -> Image:
@@ -344,6 +378,9 @@ static func apply_image(mesh_instance: MeshInstance3D, source: Image) -> bool:
 	var texture: ImageTexture = mesh_instance.get_meta("paint_texture")
 	if texture:
 		texture.update(image)
+	var shown: Material = mesh_instance.material_override
+	if shown is BaseMaterial3D:
+		_apply_alpha(shown as BaseMaterial3D, image)
 	return true
 
 
@@ -657,6 +694,7 @@ static func _prepare_mesh(mesh_instance: MeshInstance3D, image: Image, eraser: I
 	var texture := ImageTexture.create_from_image(image)
 	var mat := _clone_material(mesh_instance)
 	mat.albedo_texture = texture
+	_apply_alpha(mat, image)
 	mesh_instance.set_meta("cart_paint_source", mesh_instance.mesh)
 	mesh_instance.set_meta("cart_paint_override", mesh_instance.material_override)
 	mesh_instance.set_meta("paint_image", image)
@@ -679,6 +717,9 @@ static func _apply_images(mesh_instance: MeshInstance3D, image: Image, eraser: I
 	var texture: ImageTexture = mesh_instance.get_meta("paint_texture")
 	if texture:
 		texture.set_image(image)
+	var shown: Material = mesh_instance.material_override
+	if shown is BaseMaterial3D:
+		_apply_alpha(shown as BaseMaterial3D, image)
 
 
 static func _build_painted_mesh(mesh_instance: MeshInstance3D) -> ArrayMesh:

@@ -16,12 +16,16 @@ const L1_CENTER_Y := 8.0
 const L2_CENTER_Y := 32.0
 const L3_CENTER_Y := 56.0
 const BORDER_UPPER_Y := 20.0
+# One full turn is about 52 seconds. Yaw only, and only while playing.
+# An editor tick would dirty the open scene every frame.
+const DRAGON_YAW := 0.12
 # Index ±12 is about twice the old ±6 ring. The wall cube stays 12 m.
 const RING := 12
 const GLASS_THICK := 0.42
 const GLASS_Y := L1_TOP + 0.02 - GLASS_THICK * 0.5
 
 var _built := false
+var _dragon_yaw := 0.0
 var _metal: ShaderMaterial
 var _rune_card: ShaderMaterial
 var _rune_plane: PlaneMesh
@@ -41,6 +45,16 @@ var _notes := PackedStringArray()
 func _ready() -> void:
 	_build()
 	_offer_test_cart()
+
+
+func _process(delta: float) -> void:
+	if Engine.is_editor_hint():
+		return
+	var dragon := get_node_or_null("Dragon/Dragon") as Node3D
+	if dragon == null:
+		return
+	_dragon_yaw = wrapf(_dragon_yaw + DRAGON_YAW * delta, 0.0, TAU)
+	dragon.rotation = Vector3(0.0, _dragon_yaw, 0.0)
 
 
 # A saved cart camera next to this Terrain3D crashes the editor on open.
@@ -871,9 +885,9 @@ func _garden(root: Node3D, occupied: Array[Vector2]) -> void:
 	taken.append_array(occupied)
 	var blocked: Array[Vector2] = [
 		Vector2(24.0, 24.0), Vector2(-24.0, 24.0), Vector2(24.0, -24.0), Vector2(-24.0, -24.0),
-		Vector2(25.96, 10.49), Vector2(18.74, 20.81), Vector2(9.58, 26.31),
-		Vector2(-9.58, 26.31), Vector2(-25.96, 10.49), Vector2(-25.96, -10.49),
-		Vector2(-10.49, -25.96), Vector2(10.49, -25.96), Vector2(25.96, -10.49),
+		Vector2(6.0, 0.0), Vector2(-3.0, 5.196152), Vector2(-3.0, -5.196152),
+		Vector2(0.0, 60.0), Vector2(60.0, 0.0), Vector2(0.0, -60.0),
+		Vector2(14.142136, 14.142136), Vector2(-14.142136, 14.142136), Vector2(-14.142136, -14.142136),
 		Vector2(-18.02, -106.33),
 		Vector2(28.0, 56.0), Vector2(-56.0, 22.0), Vector2(54.0, -28.0), Vector2(-48.0, -50.0),
 		Vector2(60.0, 60.0), Vector2(-60.0, 60.0), Vector2(60.0, -60.0), Vector2(-60.0, -60.0),
@@ -1232,9 +1246,12 @@ func _ramp(ramps: Node3D, rails: Node3D, a: Vector3, b: Vector3, width: float, l
 	side = side.normalized()
 	var half := side * (width * 0.5 + 0.15)
 	var lift := Vector3(0.0, 1.12, 0.0)
+	var crest := Vector3(0.0, 0.05, 0.0)
 	_line(rails, a + half + lift, b + half + lift, 0.14, 1.12, _silver, true, label + "Rail")
 	_line(rails, a - half + lift, b - half + lift, 0.14, 1.12, _silver, true, label + "Rail")
-	_line(ramps, a + Vector3(0.0, 0.05, 0.0), b + Vector3(0.0, 0.05, 0.0), 0.55, 0.06, _strip, false, label + "Neon")
+	_line(rails, a + half + lift + crest, b + half + lift + crest, 0.55, 0.06, _strip, false, label + "RailNeon")
+	_line(rails, a - half + lift + crest, b - half + lift + crest, 0.55, 0.06, _strip, false, label + "RailNeon")
+	_line(ramps, a + crest, b + crest, 0.55, 0.06, _strip, false, label + "Neon")
 
 
 func _line(parent: Node3D, a: Vector3, b: Vector3, width: float, height: float, mat: Material, solid: bool, label: String) -> void:

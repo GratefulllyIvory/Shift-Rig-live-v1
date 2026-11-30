@@ -1,9 +1,40 @@
 [gd_scene format=3 uid="uid://y8a4yvcwym4p"]
 
 [ext_resource type="Script" uid="uid://dqa530l0hnn04" path="res://Scripts/main.gd" id="1_ig7tw"]
+[ext_resource type="Texture2D" uid="uid://cg5b8rclwcchw" path="res://ArtandUI/shiftrig title.png" id="2_h2yge"]
+[ext_resource type="Texture2D" uid="uid://da7se253xm6ir" path="res://ArtandUI/selector.png" id="3_1bvp3"]
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_lquwl"]
+size = Vector2(606, 119.5)
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_7mycd"]
+size = Vector2(616.5, 126.5)
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_272bh"]
+size = Vector2(598.5, 126)
 
 [node name="Main" type="Node2D" unique_id=290233021]
 script = ExtResource("1_ig7tw")
+
+[node name="ShiftrigTitle" type="Sprite2D" parent="." unique_id=723715383]
+position = Vector2(960, 540)
+texture = ExtResource("2_h2yge")
+
+[node name="Selector" type="Sprite2D" parent="." unique_id=897564342]
+position = Vector2(960, 540)
+texture = ExtResource("3_1bvp3")
+
+[node name="login" type="Area2D" parent="." unique_id=755666692]
+
+[node name="login" type="CollisionShape2D" parent="login" unique_id=1899505003]
+position = Vector2(1573, 164.25)
+shape = SubResource("RectangleShape2D_lquwl")
+
+[node name="Startarea" type="Area2D" parent="." unique_id=316046405]
+
+[node name="start" type="CollisionShape2D" parent="Startarea" unique_id=266519071]
+position = Vector2(1567.75, 372.75)
+shape = SubResource("RectangleShape2D_7mycd")
 
 [node name="Start" type="Button" parent="." unique_id=661852447]
 offset_left = 785.0
@@ -11,5 +42,11 @@ offset_top = 471.0
 offset_right = 1053.0
 offset_bottom = 548.0
 text = "Start Your Engine!"
+
+[node name="options" type="Area2D" parent="." unique_id=665524696]
+
+[node name="options" type="CollisionShape2D" parent="options" unique_id=369382269]
+position = Vector2(1555.75, 581)
+shape = SubResource("RectangleShape2D_272bh")
 
 [connection signal="pressed" from="Start" to="." method="_on_start_pressed"]

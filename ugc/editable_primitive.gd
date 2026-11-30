@@ -268,6 +268,12 @@ func apply_texture(source: Image) -> void:
 		_blit_cell(source, cell, false)
 	if _texture != null and _image != null:
 		_texture.update(_image)
+	if _material != null:
+		if _CartPaint.has_clear_alpha(source):
+			_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+		else:
+			_material.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
 	_store_paint_png()
 
 

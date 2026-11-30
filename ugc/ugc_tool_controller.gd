@@ -3,6 +3,7 @@ extends Node
 
 const _CartPaint = preload("res://ugc/cart_paint.gd")
 const _CartBody = preload("res://ugc/cart_body.gd")
+const UiSkin = preload("res://Scripts/ui_skin.gd")
 const MODE_PLACE := 0
 const MODE_SHAPE := 1
 const MODE_COPY := 2
@@ -57,7 +58,9 @@ var _place_kind := PLACE_BOX
 var _cart_node: Node
 var _ui_layer: CanvasLayer
 var _dock: PanelContainer
+var _tools_body: VBoxContainer
 var _build_button: Button
+var _paint_i := 0
 var _undo_button: Button
 var _placed: Array[Node3D] = []
 var _undo: Array[Dictionary] = []
@@ -162,6 +165,9 @@ func set_build_mode(on: bool) -> void:
 	_build_mode = on
 	if _build_button:
 		_build_button.set_pressed_no_signal(on)
+	if _tools_body:
+		_tools_body.visible = on
+	_fit_dock()
 	for button in _mode_buttons:
 		button.disabled = not on
 	for button in _place_buttons:
@@ -1622,28 +1628,23 @@ func _build_ui() -> void:
 	_dock.anchor_bottom = 0.0
 	_dock.offset_left = 12.0
 	_dock.offset_top = 12.0
-	_dock.offset_right = 260.0
-	_dock.offset_bottom = 560.0
+	_dock.offset_right = 320.0
+	_dock.offset_bottom = 150.0
 	_dock.mouse_filter = Control.MOUSE_FILTER_STOP
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.08, 0.09, 0.11, 0.9)
-	style.corner_radius_top_left = 8
-	style.corner_radius_top_right = 8
-	style.corner_radius_bottom_left = 8
-	style.corner_radius_bottom_right = 8
-	style.content_margin_left = 8
-	style.content_margin_right = 8
-	style.content_margin_top = 8
-	style.content_margin_bottom = 8
-	_dock.add_theme_stylebox_override("panel", style)
+	_dock.add_theme_stylebox_override("panel", UiSkin.big_style())
 	_ui_layer.add_child(_dock)
 	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 6)
+	column.add_theme_constant_override("separation", 8)
 	_dock.add_child(column)
+	_paint_i = 0
 	_build_button = _make_button("Build")
 	_build_button.toggle_mode = true
 	_build_button.toggled.connect(set_build_mode)
 	column.add_child(_build_button)
+	_tools_body = VBoxContainer.new()
+	_tools_body.add_theme_constant_override("separation", 8)
+	_tools_body.visible = false
+	column.add_child(_tools_body)
 	var group := ButtonGroup.new()
 	for index in MODE_NAMES.size():
 		var button := _make_button("%d  %s" % [index + 1, MODE_NAMES[index]])
@@ -1651,15 +1652,15 @@ func _build_ui() -> void:
 		button.button_group = group
 		button.pressed.connect(_set_mode.bind(index))
 		_mode_buttons.append(button)
-		column.add_child(button)
+		_tools_body.add_child(button)
 	var place_group := ButtonGroup.new()
-	column.add_child(_place_caption("Extrude"))
-	_add_place_row(column, place_group, 0, 3)
+	_tools_body.add_child(_place_caption("Extrude"))
+	_add_place_row(_tools_body, place_group, 0, 3)
 	if not _place_buttons.is_empty():
 		_place_buttons[0].set_pressed_no_signal(true)
 	_undo_button = _make_button("Undo")
 	_undo_button.pressed.connect(undo_last_box)
-	column.add_child(_undo_button)
+	_tools_body.add_child(_undo_button)
 	_color_row = HBoxContainer.new()
 	_color_row.name = "ColorBrush"
 	_color_row.add_theme_constant_override("separation", 6)
@@ -1668,19 +1669,40 @@ func _build_ui() -> void:
 	_color_picker.color_changed.connect(_on_paint_color)
 	_color_row.add_child(_color_picker)
 	_color_row.add_child(_make_brush_row())
-	column.add_child(_color_row)
+	_tools_body.add_child(_color_row)
 	_hint = Label.new()
-	_hint.custom_minimum_size = Vector2(168, 0)
+	_hint.custom_minimum_size = Vector2(220, 0)
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_hint.add_theme_color_override("font_color", Color(0.92, 0.93, 0.9))
-	column.add_child(_hint)
+	_tools_body.add_child(_hint)
+	_fit_dock()
+
+
+func _fit_dock() -> void:
+	if _dock == null:
+		return
+	var open: bool = _tools_body != null and _tools_body.visible
+	if not open:
+		_dock.offset_bottom = 150.0
+		return
+	var fit := _dock.get_combined_minimum_size()
+	var height := fit.y
+	if height < 180.0:
+		height = 180.0
+	var view := _dock.get_viewport_rect().size
+	if view.y > 64.0:
+		height = minf(height, maxf(view.y - _dock.offset_top - 8.0, 180.0))
+	if fit.x > 160.0:
+		_dock.offset_right = _dock.offset_left + fit.x
+	_dock.offset_bottom = _dock.offset_top + height
 
 
 func _make_button(text: String) -> Button:
 	var button := Button.new()
 	button.text = text
-	button.focus_mode = Control.FOCUS_NONE
-	button.custom_minimum_size = Vector2(168, 30)
+	var texture := UiSkin.cycle(_paint_i)
+	_paint_i += 1
+	UiSkin.dress_button(button, texture, Vector2(240, 52), 16)
 	return button
 
 
@@ -1697,7 +1719,7 @@ func _add_place_row(column: VBoxContainer, group: ButtonGroup, first_kind: int, 
 	column.add_child(row)
 	for offset in count:
 		var place_button := _make_button(PLACE_NAMES[first_kind + offset])
-		place_button.custom_minimum_size = Vector2(72, 28)
+		place_button.custom_minimum_size = Vector2(72, 48)
 		place_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		place_button.toggle_mode = true
 		place_button.button_group = group
@@ -2037,20 +2059,6 @@ func _refresh_hint() -> void:
 			MODE_BODY:
 				_set_hint("Drag a yellow corner or a point on the blue cross. The wheels stay put.")
 	_fit_dock.call_deferred()
-
-
-func _fit_dock() -> void:
-	if _dock == null:
-		return
-	var fit := _dock.get_combined_minimum_size()
-	if fit.x < 160.0 or fit.y < 180.0:
-		return
-	var height := fit.y
-	var view := _dock.get_viewport_rect().size
-	if view.y > 64.0:
-		height = minf(height, maxf(view.y - _dock.offset_top - 8.0, 180.0))
-	_dock.offset_right = _dock.offset_left + fit.x
-	_dock.offset_bottom = _dock.offset_top + height
 
 
 func _set_hint(text: String) -> void:

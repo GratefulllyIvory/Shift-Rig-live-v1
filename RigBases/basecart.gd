@@ -158,6 +158,7 @@ func _ready() -> void:
 		_add_test_ground()
 		_add_ugc_tools()
 	_prepare_remote_follow()
+	_arm_sfx()
 
 
 func _collect_wheels() -> void:
@@ -227,8 +228,8 @@ func _physics_process(delta: float) -> void:
 		throttle = 0.0
 		steer = 0.0
 	elif _is_local_driver() and not _in_match():
-		throttle = _drive_axis(KEY_S, KEY_W)
-		steer = _drive_axis(KEY_D, KEY_A)
+		throttle = _drive_axis(Controls.key_back(), Controls.key_forward())
+		steer = _drive_axis(Controls.key_right(), Controls.key_left())
 	if _digging:
 		throttle = 0.0
 		steer = 0.0
@@ -475,6 +476,7 @@ func start_dig() -> void:
 	drive_steer = 0.0
 	velocity.x = 0.0
 	velocity.z = 0.0
+	_play_cart_sfx("sand")
 
 
 func panic_hop() -> void:
@@ -498,6 +500,7 @@ func panic_hop() -> void:
 	velocity.y = 8.0
 	velocity.x = hop.x * 9.0
 	velocity.z = hop.z * 9.0
+	_play_cart_sfx("rock")
 
 
 func wake_drive_camera() -> void:
@@ -508,7 +511,7 @@ func wake_drive_camera() -> void:
 		_bind_drive_camera(camera)
 
 
-func set_view_active(on: bool) -> void:
+func set_view_active(on: bool, chase: bool = false) -> void:
 	if not on:
 		_spectate_view = false
 		if _drive_camera != null and is_instance_valid(_drive_camera):
@@ -521,10 +524,10 @@ func set_view_active(on: bool) -> void:
 			camera = get_node_or_null("basecart/Camera3D") as Camera3D
 		if camera == null:
 			return
-		_spectate_view = not _is_local_driver()
+		_spectate_view = chase or not _is_local_driver()
 		_bind_drive_camera(camera)
 		return
-	_spectate_view = not _is_local_driver()
+	_spectate_view = chase or not _is_local_driver()
 	camera.current = true
 	_place_drive_camera()
 
@@ -679,6 +682,22 @@ func _match_round_active() -> bool:
 func _match_waiting() -> bool:
 	var match_node := get_node_or_null("/root/Match")
 	return match_node != null and match_node.has_method("waiting_for_map") and bool(match_node.call("waiting_for_map"))
+
+
+func _arm_sfx() -> void:
+	if Engine.is_editor_hint():
+		return
+	var sfx := get_node_or_null("/root/Sfx")
+	if sfx != null and sfx.has_method("attach"):
+		sfx.call("attach", self)
+
+
+func _play_cart_sfx(kind: String) -> void:
+	if Engine.is_editor_hint():
+		return
+	var sfx := get_node_or_null("/root/Sfx")
+	if sfx != null and sfx.has_method(kind):
+		sfx.call(kind, self)
 
 
 func _remember_visual() -> void:
@@ -1111,8 +1130,8 @@ func _is_local_driver() -> bool:
 
 
 func _update_orbit(delta: float) -> void:
-	var yaw_in := _drive_axis(KEY_LEFT, KEY_RIGHT)
-	var pitch_in := _drive_axis(KEY_DOWN, KEY_UP)
+	var yaw_in := _drive_axis(Controls.key_cam_left(), Controls.key_cam_right())
+	var pitch_in := _drive_axis(Controls.key_cam_down(), Controls.key_cam_up())
 	var steering_camera := absf(yaw_in) > 0.01 or absf(pitch_in) > 0.01
 	if steering_camera:
 		_camera_idle = 0.0

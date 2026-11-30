@@ -125,32 +125,32 @@ metadata/_edit_lock_ = true
 [node name="SiliconArena" type="Node3D" parent="." unique_id=1111185447]
 script = ExtResource("4_arena")
 
-[node name="SpawnPoint1" type="Marker3D" parent="." unique_id=612755768]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 25.96, 14.6, 10.49)
+[node name="SpawnPointHunter1" type="Marker3D" parent="." unique_id=612755768]
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, 6, 62.6, 0)
 
-[node name="SpawnPoint2" type="Marker3D" parent="." unique_id=553915900]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 18.74, 14.6, 20.81)
+[node name="SpawnPointHunter2" type="Marker3D" parent="." unique_id=553915900]
+transform = Transform3D(-0.8660254, 0, -0.5, 0, 1, 0, 0.5, 0, -0.8660254, -3, 62.6, 5.196152)
 
-[node name="SpawnPoint3" type="Marker3D" parent="." unique_id=1268606449]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 9.58, 14.6, 26.31)
+[node name="SpawnPointHunter3" type="Marker3D" parent="." unique_id=1268606449]
+transform = Transform3D(0.8660254, 0, -0.5, 0, 1, 0, 0.5, 0, 0.8660254, -3, 62.6, -5.196152)
 
-[node name="SpawnPoint4" type="Marker3D" parent="." unique_id=996798879]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.58, 14.6, 26.31)
+[node name="SpawnPointGhost1" type="Marker3D" parent="." unique_id=996798879]
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 0, 38.6, 60)
 
-[node name="SpawnPoint5" type="Marker3D" parent="." unique_id=1196584033]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -25.96, 14.6, 10.49)
+[node name="SpawnPointGhost2" type="Marker3D" parent="." unique_id=1196584033]
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, 60, 38.6, 0)
 
-[node name="SpawnPoint6" type="Marker3D" parent="." unique_id=138947522]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -25.96, 14.6, -10.49)
+[node name="SpawnPointGhost3" type="Marker3D" parent="." unique_id=138947522]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 38.6, -60)
 
-[node name="SpawnPoint7" type="Marker3D" parent="." unique_id=136908036]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10.49, 14.6, -25.96)
+[node name="SpawnPointHider1" type="Marker3D" parent="." unique_id=136908036]
+transform = Transform3D(0.7071068, 0, -0.7071068, 0, 1, 0, 0.7071068, 0, 0.7071068, 14.142136, 14.6, 14.142136)
 
-[node name="SpawnPoint8" type="Marker3D" parent="." unique_id=915540810]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 10.49, 14.6, -25.96)
+[node name="SpawnPointHider2" type="Marker3D" parent="." unique_id=915540810]
+transform = Transform3D(0.7071068, 0, 0.7071068, 0, 1, 0, -0.7071068, 0, 0.7071068, -14.142136, 14.6, 14.142136)
 
-[node name="SpawnPoint9" type="Marker3D" parent="." unique_id=874279429]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 25.96, 14.6, -10.49)
+[node name="SpawnPointHider3" type="Marker3D" parent="." unique_id=874279429]
+transform = Transform3D(-0.7071068, 0, 0.7071068, 0, 1, 0, -0.7071068, 0, -0.7071068, -14.142136, 14.6, -14.142136)
 
 [node name="TestDrive" type="Marker3D" parent="." unique_id=108970685]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -18.01825, 14.392435, -106.326035)

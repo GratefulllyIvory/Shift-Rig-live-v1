@@ -4,6 +4,7 @@
 [ext_resource type="AudioStream" uid="uid://cvmr22xc2bjny" path="res://musicandsfx/ChickenLittlesRainDance.wav" id="2_w5q55"]
 [ext_resource type="Script" uid="uid://ch7spcbgo2vtk" path="res://Scripts/music.gd" id="3_music"]
 [ext_resource type="AudioStream" uid="uid://diwwkgoq77fwn" path="res://musicandsfx/darkneonrevival.wav" id="4_lr66j"]
+[ext_resource type="AudioStream" uid="uid://bbtt8ffpqnyw1" path="res://musicandsfx/Lobby music.wav" id="5_khlsn"]
 
 [node name="Music" type="Node2D" unique_id=109333810]
 script = ExtResource("3_music")
@@ -16,3 +17,6 @@ stream = ExtResource("2_w5q55")
 
 [node name="Darkneon Revival" type="AudioStreamPlayer" parent="." unique_id=2019533549]
 stream = ExtResource("4_lr66j")
+
+[node name="Lobby Music" type="AudioStreamPlayer" parent="." unique_id=562910179]
+stream = ExtResource("5_khlsn")

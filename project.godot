@@ -23,8 +23,10 @@ buses/default_bus_layout="uid://ti3k3dhp336x"
 
 Network="*res://network/network.gd"
 Account="*res://Scripts/account_store.gd"
+Controls="*res://Scripts/control_settings.gd"
 Match="*res://Scripts/match_session.gd"
 Music="*res://music.tscn"
+Sfx="*res://Scripts/sfx.gd"
 
 [display]
 

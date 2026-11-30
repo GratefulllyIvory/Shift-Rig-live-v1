@@ -4,6 +4,7 @@ extends Node
 ## Saved at user://shift_rig_accounts.json.
 
 const PATH := "user://shift_rig_accounts.json"
+const INVITE_PATH := "user://shift_rig_invites.json"
 const DIVISIONS: PackedStringArray = ["junker", "rigger", "mechy", "former", "tuner"]
 const QUESTIONS: PackedStringArray = [
 	"What was the name of your first cart?",
@@ -19,10 +20,12 @@ var wp := 0
 var last_user := ""
 
 var _accounts: Array = []
+var _invites: Array = []
 
 
 func _ready() -> void:
 	_load()
+	_load_invites()
 
 
 func questions() -> PackedStringArray:
@@ -192,6 +195,95 @@ func leaderboard(filter: String) -> Array:
 		})
 		place += 1
 	return listed
+
+
+func known_user(username: String) -> bool:
+	return _find(username) >= 0
+
+
+func canonical_name(username: String) -> String:
+	var index := _find(username)
+	if index < 0:
+		return ""
+	var row: Dictionary = _accounts[index]
+	return str(row.get("username", ""))
+
+
+func send_invite(target: String) -> String:
+	if not has_profile():
+		return "Log in to invite a friend."
+	var cleaned := canonical_name(target)
+	if cleaned == "":
+		return "No player uses that name."
+	if cleaned.to_lower() == profile_name.to_lower():
+		return "That name is you."
+	for row in _invites:
+		if typeof(row) != TYPE_DICTIONARY:
+			continue
+		var same_to := str(row.get("to", "")).to_lower() == cleaned.to_lower()
+		var same_from := str(row.get("from", "")).to_lower() == profile_name.to_lower()
+		if same_to and same_from:
+			return "That invite is already waiting."
+	_invites.append({"to": cleaned, "from": profile_name})
+	_save_invites()
+	return ""
+
+
+func invites_for_me() -> PackedStringArray:
+	var listed := PackedStringArray()
+	if not has_profile():
+		return listed
+	var mine := profile_name.to_lower()
+	for row in _invites:
+		if typeof(row) != TYPE_DICTIONARY:
+			continue
+		if str(row.get("to", "")).to_lower() != mine:
+			continue
+		listed.append(str(row.get("from", "")))
+	return listed
+
+
+func drop_invite(from_name: String) -> void:
+	if not has_profile():
+		return
+	var mine := profile_name.to_lower()
+	var sender := from_name.strip_edges().to_lower()
+	var kept: Array = []
+	for row in _invites:
+		if typeof(row) != TYPE_DICTIONARY:
+			kept.append(row)
+			continue
+		var to_me := str(row.get("to", "")).to_lower() == mine
+		var from_them := str(row.get("from", "")).to_lower() == sender
+		if to_me and from_them:
+			continue
+		kept.append(row)
+	_invites = kept
+	_save_invites()
+
+
+func _load_invites() -> void:
+	_invites = []
+	if not FileAccess.file_exists(INVITE_PATH):
+		return
+	var file := FileAccess.open(INVITE_PATH, FileAccess.READ)
+	if file == null:
+		return
+	var parsed = JSON.parse_string(file.get_as_text())
+	file.close()
+	if typeof(parsed) != TYPE_ARRAY:
+		return
+	for row in parsed:
+		if typeof(row) == TYPE_DICTIONARY:
+			_invites.append(row)
+
+
+func _save_invites() -> void:
+	var file := FileAccess.open(INVITE_PATH, FileAccess.WRITE)
+	if file == null:
+		return
+	file.store_string(JSON.stringify(_invites))
+	file.close()
 
 
 func _adopt(row: Dictionary) -> void:

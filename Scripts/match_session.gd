@@ -29,7 +29,11 @@ const HIDE_ARRIVE := 4.5
 const HIDE_FALLBACK_TIME := 20.0
 const HIDE_FALLBACK_GAP := 36.0
 const LASER_RADIUS := 0.42
+# Fallback curtain when the column under the beam finds no floor.
+# The drawn beam stays the straight segment.
+const LASER_UNDER := 4.5
 const LASER_GAP := 0.12
+const BOT_LASER_GAP := 1.0
 const _LaserShader := preload("res://Scripts/laser_beam.gdshader")
 const _LavaGlow := preload("res://Scripts/lava_glow.gd")
 const _CalderaDress := preload("res://Scripts/caldera_props.gd")
@@ -52,7 +56,7 @@ const PHASE_TALLY := 6
 
 const ROLE: PackedStringArray = ["Hunter", "Hider", "Ghost"]
 const OBJECTIVE: PackedStringArray = [
-	"Find and defeat all the Hiders During the Hunt!\nTip* Customize your Stat distributions, and Use the Build tools to intimidate or deceive your opponents!",
+	"Find and defeat all the Hiders During the Hunt!\nTip* During planning you'll be stuck until The Hunt Begins.\nCustomize your Stat distributions, and Use the Build tools to intimidate or deceive your opponents!",
 	"Survive till the end of the Hunt!\nTip* Plant to blend in, then Whistle while a hunter is in range.",
 	"Survive and Defeat all the Hunters during the Hunt.\nTip* Blend into your environment with the Build Tools and strike the Hunters when they go for the kill on the Hiders!",
 ]
@@ -75,8 +79,10 @@ var TEAM_COLOR: Array[Color] = [
 ]
 
 const _CartScene := preload("res://RigBases/basecart.tscn")
+const UiSkin = preload("res://Scripts/ui_skin.gd")
 const _BotBrain := preload("res://network/bot_brain.gd")
 const _Tools := preload("res://ugc/ugc_tool_controller.gd")
+const _SiliconSwatch := preload("res://ugc/silicon_swatch.gd")
 const _CartPaint := preload("res://ugc/cart_paint.gd")
 const MAP_PATHS: PackedStringArray = [
 	"res://maps/thecalderaofchickenlittle.tscn",
@@ -88,12 +94,18 @@ var _queued := false
 var _queue_mode := ""
 var _queue_time := 0.0
 var _queue_players := 0
+var _launch_when_ready := false
 var _round_mode := ""
 var _wait_map := false
 var _map_path := ""
 var _notice := ""
 # The first player to queue picks the room map. Later joins preload that same scene.
 var _room_map := ""
+# Custom lobby picks. They stay put when the queue is cancelled.
+var _lobby_map := ""
+var _lobby_team := 0
+var _lobby_bots := true
+var _planned_seats: Array[int] = []
 var _inflight: PackedStringArray = PackedStringArray()
 var _packed_cache: Dictionary = {}
 var _preload_failed: Dictionary = {}
@@ -116,6 +128,11 @@ var _bound_frame := -1
 var _bound_cache: Dictionary = {}
 var _lava_memo: Dictionary = {}
 var _lava_memo_at := 0
+var _bot_bound := false
+var _bot_caldera := false
+var _bot_scene: Node = null
+var _bot_top_data = null
+var _bot_lower_data = null
 var _ground_swatches: Dictionary = {}
 var _tinted_swatches: Dictionary = {}
 var _solid_cache: Dictionary = {}
@@ -159,11 +176,16 @@ var _action: Button
 var _whistle: Button
 var _roster: PanelContainer
 var _stats: PanelContainer
+var _stats_body: VBoxContainer
+var _stats_toggle: Button
+var _stats_open := true
+var _stats_fold_phase := -1
 var _stat_labels: Array = []
 var _stat_buttons: Array = []
 var _lock_button: Button
 var _own_hearts: Array = []
 var _map_label: Label
+var _song_label: Label
 var _dim: ColorRect
 var _tally: PanelContainer
 var _tally_title: Label
@@ -178,10 +200,15 @@ var _dot_count := 0
 func start_queue(mode: String) -> void:
 	if _phase != PHASE_NONE or _wait_map:
 		return
+	if _queued and _queue_mode != mode:
+		cancel_queue()
+	_launch_when_ready = false
 	_queued = true
 	_queue_mode = mode
 	_queue_time = 0.0
 	_queue_players = 1
+	if mode == "lobby" and _lobby_map != "":
+		_room_map = _lobby_map
 	_claim_room_map()
 	_request_preload(_room_map)
 	if not _packed_cache.has(_room_map):
@@ -191,14 +218,37 @@ func start_queue(mode: String) -> void:
 func debug_start_now() -> void:
 	if _phase != PHASE_NONE or _wait_map:
 		return
+	# Dev shortcut. A custom lobby is left behind so this cannot launch over it.
+	if _queued:
+		cancel_queue()
 	_queued = true
 	_queue_mode = "normal"
 	_queue_players = 1
 	_queue_time = NORMAL_FILL_SECONDS
-	# Start Match stays on the caldera so copy and paste can be checked there.
-	_room_map = MAP_PATHS[0]
+	_launch_when_ready = true
+	_room_map = MAP_PATHS[1]
 	_peer_loads["local"] = _packed_cache.has(_room_map)
 	_request_preload(_room_map)
+	show_loading()
+	_launch()
+
+
+# The custom lobby waits on this. It does not count the two-minute fill.
+func start_lobby_match() -> void:
+	if _phase != PHASE_NONE or _wait_map:
+		return
+	if _lobby_map == "":
+		_lobby_map = MAP_PATHS[0]
+	if not _queued or _queue_mode != "lobby":
+		start_queue("lobby")
+	if _queue_mode != "lobby":
+		return
+	_room_map = _lobby_map
+	_planned_seats = _plan_lobby_seats()
+	var ready: bool = _packed_cache.has(_room_map) or _preload_failed.has(_room_map)
+	_peer_loads["local"] = ready
+	_request_preload(_room_map)
+	_launch_when_ready = true
 	show_loading()
 	_launch()
 
@@ -225,8 +275,15 @@ func cancel_queue() -> void:
 	_queue_mode = ""
 	_queue_time = 0.0
 	_queue_players = 0
+	_launch_when_ready = false
 	_room_map = ""
 	_peer_loads.clear()
+	_planned_seats.clear()
+	# A map that has not booted yet must not keep loading after the player leaves.
+	if _phase == PHASE_NONE:
+		_wait_map = false
+		_map_path = ""
+		_round_mode = ""
 	hide_loading()
 
 
@@ -268,6 +325,64 @@ func queue_seconds() -> float:
 
 func queue_players() -> int:
 	return _queue_players if _queued else 0
+
+
+func lobby_map() -> String:
+	return _lobby_map
+
+
+func lobby_team() -> int:
+	return _lobby_team
+
+
+func lobby_bots() -> bool:
+	return _lobby_bots
+
+
+func lobby_team_count(team: int) -> int:
+	if team == clampi(_lobby_team, 0, 2):
+		return 1
+	return 0
+
+
+# Humans only block a fourth player. Bots occupy the seats that are still open.
+func lobby_seat_count(team: int) -> int:
+	if team < 0 or team > 2:
+		return 0
+	if _lobby_bots:
+		return 3
+	return lobby_team_count(team)
+
+
+func set_lobby_map(path: String) -> void:
+	var known := false
+	for entry in MAP_PATHS:
+		if entry == path:
+			known = true
+	if not known:
+		return
+	_lobby_map = path
+	if _queue_mode != "lobby":
+		return
+	_room_map = path
+	var ready: bool = _packed_cache.has(path) or _preload_failed.has(path)
+	_peer_loads["local"] = ready
+	_request_preload(path)
+	if not ready:
+		show_loading()
+
+
+func set_lobby_team(team: int) -> bool:
+	if team < 0 or team > 2:
+		return false
+	if team != _lobby_team and lobby_team_count(team) >= 3:
+		return false
+	_lobby_team = team
+	return true
+
+
+func set_lobby_bots(on: bool) -> void:
+	_lobby_bots = on
 
 
 func driving_round() -> bool:
@@ -338,8 +453,10 @@ func _process(delta: float) -> void:
 	_tick_load_dots(delta)
 	_poll_room_load()
 	if _queued:
-		_queue_time += delta
-		if (_queue_mode == "normal" or _queue_mode == "lobby") and _queue_time >= NORMAL_FILL_SECONDS:
+		if _queue_mode != "lobby":
+			_queue_time += delta
+		var fill_ready: bool = _queue_mode == "normal" and _queue_time >= NORMAL_FILL_SECONDS
+		if _launch_when_ready or fill_ready:
 			_launch()
 		return
 	if _wait_map:
@@ -362,13 +479,27 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey):
 		return
 	var key := event as InputEventKey
-	if key.keycode != KEY_SPACE or not key.pressed or key.echo:
+	if not key.pressed or key.echo:
 		return
 	var local = _local()
-	if local == null or not local.alive:
+	if local == null:
+		return
+	if not bool(local.alive):
+		if Controls.is_action_key(key.keycode) and _dead_cam_open():
+			_cycle_dead_cam(local)
+			get_viewport().set_input_as_handled()
+		return
+	if Controls.is_whistle_key(key.keycode):
+		if int(local.team) == 1:
+			_try_whistle(local)
+		get_viewport().set_input_as_handled()
+		return
+	if not Controls.is_action_key(key.keycode):
 		return
 	if local.team == 1:
 		_hider_action(local)
+	elif local.team == 2:
+		_ghost_action(local)
 	else:
 		_try_fire(local)
 	get_viewport().set_input_as_handled()
@@ -394,10 +525,10 @@ func _scene_has_spawns(path: String) -> bool:
 
 
 func _claim_room_map() -> void:
-	if _room_map != "":
-		return
-	_room_map = pick_map_path()
-	_peer_loads["local"] = false
+	if _room_map == "":
+		_room_map = pick_map_path()
+	if not _peer_loads.has("local"):
+		_peer_loads["local"] = false
 
 
 func _request_preload(path: String) -> void:
@@ -437,7 +568,7 @@ func _refresh_load_gate() -> void:
 	var mine := _room_map != "" and (_packed_cache.has(_room_map) or _preload_failed.has(_room_map))
 	if mine and _peer_loads.has("local"):
 		_peer_loads["local"] = true
-	if _queued and _queue_time < NORMAL_FILL_SECONDS and _room_loads_done():
+	if _queued and not _launch_when_ready and _queue_time < NORMAL_FILL_SECONDS and _room_loads_done():
 		hide_loading()
 
 
@@ -463,9 +594,16 @@ func _launch() -> void:
 
 
 func _launch_map(path: String) -> void:
+	if _wait_map or path == "":
+		return
+	_launch_when_ready = false
 	_queued = false
 	_queue_players = SLOTS
 	_round_mode = _queue_mode
+	if _round_mode == "lobby" and _planned_seats.is_empty():
+		_planned_seats = _plan_lobby_seats()
+	if _round_mode != "lobby":
+		_planned_seats.clear()
 	_queue_mode = ""
 	_wait_map = true
 	_map_path = path
@@ -563,6 +701,40 @@ func _tick_load_dots(delta: float) -> void:
 	_load_label.text = "Loading" + dots
 
 
+# A normal round shuffles three of each role. A custom lobby keeps the
+# seat list made when Start Match was pressed.
+func _seat_roles() -> Array[int]:
+	if _round_mode == "lobby":
+		if _planned_seats.is_empty():
+			return _plan_lobby_seats()
+		var saved: Array[int] = []
+		saved.assign(_planned_seats)
+		return saved
+	var roles: Array[int] = [0, 0, 0, 1, 1, 1, 2, 2, 2]
+	roles.shuffle()
+	return roles
+
+
+# The local player keeps the picked team. With bots on, every other seat
+# fills until each team has three.
+func _plan_lobby_seats() -> Array[int]:
+	var seats: Array[int] = [clampi(_lobby_team, 0, 2)]
+	if not _lobby_bots:
+		return seats
+	var counts: Array[int] = [0, 0, 0]
+	counts[seats[0]] = 1
+	var rest: Array[int] = []
+	for team in 3:
+		var have: int = counts[team]
+		while have < 3:
+			rest.append(int(team))
+			have += 1
+	rest.shuffle()
+	for team in rest:
+		seats.append(int(team))
+	return seats
+
+
 func _try_boot() -> void:
 	var scene := get_tree().current_scene
 	if scene == null or not scene.is_node_ready():
@@ -595,6 +767,7 @@ func _boot(scene: Node) -> void:
 	_grass_on = true
 	_lava_open = -1.0
 	_lava_viewer_y = -100000.0
+	_drop_bot_terrain()
 	_chamber_ready = false
 	_chamber_ok = false
 	_chamber_drift = 0.0
@@ -614,15 +787,23 @@ func _boot(scene: Node) -> void:
 		child.set("drive_locked", true)
 		child.queue_free()
 
-	var roles: Array[int] = [0, 0, 0, 1, 1, 1, 2, 2, 2]
-	roles.shuffle()
+	var roles: Array[int] = _seat_roles()
+	var pools := _role_spawn_pools(marks)
+	var team_used: Array[int] = [0, 0, 0]
 	var bot_index := 0
-	for slot in SLOTS:
-		var marker := marks[slot % marks.size()]
+	for slot in roles.size():
+		var team_id: int = int(roles[slot])
+		var marker: Node3D = marks[slot % marks.size()]
 		var lap := int(slot / float(marks.size()))
+		if not pools.is_empty():
+			var pool: Array = pools[team_id]
+			var index: int = team_used[team_id]
+			team_used[team_id] = index + 1
+			marker = pool[index % pool.size()] as Node3D
+			lap = int(index / float(pool.size()))
 		var cart: Variant = _CartScene.instantiate()
 		cart.name = "MatchCart%d" % slot
-		cart.team = int(roles[slot])
+		cart.team = team_id
 		cart.play_driver = slot == 0
 		cart.drive_locked = true
 		cart.owner_id = 1 if slot == 0 else -(slot + 1)
@@ -639,7 +820,7 @@ func _boot(scene: Node) -> void:
 
 		var fighter := Fighter.new()
 		fighter.cart = cart
-		fighter.team = int(roles[slot])
+		fighter.team = team_id
 		fighter.bot = slot != 0
 		fighter.home = cart.global_position
 		fighter.last_pos = cart.global_position
@@ -827,8 +1008,13 @@ func _clear_round() -> void:
 	_whistle = null
 	_skip_wait = null
 	_map_label = null
+	_song_label = null
 	_roster = null
 	_stats = null
+	_stats_body = null
+	_stats_toggle = null
+	_stats_open = true
+	_stats_fold_phase = -1
 	_lock_button = null
 	_dim = null
 	_tally = null
@@ -844,6 +1030,7 @@ func _clear_round() -> void:
 	_dressing = null
 	_lava_open = -1.0
 	_lava_viewer_y = -100000.0
+	_drop_bot_terrain()
 	_props_ready = false
 	_prop_nodes.clear()
 	_prop_spots = PackedVector3Array()
@@ -938,6 +1125,8 @@ func _nearest_team_gap(fighter, team: int) -> float:
 		if other.cart == null or not is_instance_valid(other.cart):
 			continue
 		var to_pos: Vector3 = other.cart.global_position
+		if not _BotBrain.shares_floor(_on_silicon(), from_pos.y, to_pos.y, float(_BotBrain.DECK_CHASE)):
+			continue
 		var distance := from_pos.distance_to(to_pos)
 		if distance < best:
 			best = distance
@@ -968,6 +1157,8 @@ func _hunter_opened_fire(fighter) -> bool:
 		if other.cart == null or not is_instance_valid(other.cart):
 			continue
 		var to_pos: Vector3 = other.cart.global_position
+		if not _BotBrain.shares_floor(_on_silicon(), from_pos.y, to_pos.y, float(_BotBrain.DECK_CHASE)):
+			continue
 		if from_pos.distance_to(to_pos) > LASER_RANGE:
 			continue
 		var id := int(other.get_instance_id())
@@ -1341,6 +1532,15 @@ func _ground_swatch(spot: Vector3) -> Image:
 					tex_id = int(round(ids.x))
 				else:
 					tex_id = int(round(ids.y))
+	if tex_id >= 0 and _on_silicon():
+		var ground_name := _terrain_asset_name(terrain, tex_id)
+		var baked: Image = _SiliconSwatch.for_ground(ground_name)
+		if baked == null and tex_id == 0:
+			baked = _SiliconSwatch.for_ground("Black")
+		elif baked == null and tex_id == 1:
+			baked = _SiliconSwatch.for_ground("Neon")
+		if baked != null:
+			return baked
 	var asset_tint := Color.WHITE
 	if tex_id >= 0:
 		asset_tint = _terrain_asset_color(terrain, tex_id)
@@ -1450,6 +1650,23 @@ func _terrain_albedo_image(source: Image) -> Image:
 	return plain
 
 
+func _terrain_asset_name(terrain: Node, tex_id: int) -> String:
+	var asset = _terrain_asset(terrain, tex_id)
+	if asset == null:
+		return ""
+	var named = asset.get("name")
+	if named is String:
+		return named
+	return str(named)
+
+
+func _terrain_asset(terrain: Node, tex_id: int):
+	var assets = terrain.get("assets")
+	if assets == null or not assets.has_method("get_texture_asset"):
+		return null
+	return assets.call("get_texture_asset", tex_id)
+
+
 func _terrain_asset_color(terrain: Node, tex_id: int) -> Color:
 	var assets = terrain.get("assets")
 	if assets == null or not assets.has_method("get_texture_asset"):
@@ -1465,33 +1682,60 @@ func _terrain_asset_color(terrain: Node, tex_id: int) -> Color:
 
 
 func _nest_is_lava(pos: Vector3) -> bool:
-	var scene := get_tree().current_scene
-	if scene == null or str(scene.name) != "The Caldera of Chicken Little":
+	_bind_bot_terrain()
+	if not _bot_caldera or _bot_lower_data == null or _bot_scene == null:
 		return false
-	var lower := scene.get_node_or_null("Terrain3D2")
-	if lower == null:
-		return false
-	var data = lower.get("data")
-	if data == null:
-		return false
-	if _column_lava(scene, data, pos):
+	if _column_lava(_bot_scene, _bot_lower_data, pos):
 		return true
-	return _lava_close(scene, data, pos)
+	return _lava_close(_bot_scene, _bot_lower_data, pos)
 
 
 # Steering samples the column under the point. Planting still uses the
 # wider pad test. The column result is remembered for a quarter second.
 func bot_spot_lava(pos: Vector3) -> bool:
+	_bind_bot_terrain()
+	if not _bot_caldera or _bot_lower_data == null or _bot_scene == null:
+		return false
+	return _column_lava(_bot_scene, _bot_lower_data, pos)
+
+
+func _on_silicon() -> bool:
 	var scene := get_tree().current_scene
-	if scene == null or str(scene.name) != "The Caldera of Chicken Little":
+	if scene == null:
 		return false
+	return str(scene.name) == "The Silicon Underground"
+
+
+func _drop_bot_terrain() -> void:
+	_bot_bound = false
+	_bot_caldera = false
+	_bot_scene = null
+	_bot_top_data = null
+	_bot_lower_data = null
+
+
+func _bind_bot_terrain() -> void:
+	if _bot_bound:
+		return
+	var scene := get_tree().current_scene
+	if scene == null:
+		return
+	var top := scene.get_node_or_null("Terrain3D")
 	var lower := scene.get_node_or_null("Terrain3D2")
-	if lower == null:
-		return false
-	var data = lower.get("data")
-	if data == null:
-		return false
-	return _column_lava(scene, data, pos)
+	var top_data = null
+	var lower_data = null
+	if top != null:
+		top_data = top.get("data")
+	if lower != null:
+		lower_data = lower.get("data")
+	var caldera := str(scene.name) == "The Caldera of Chicken Little"
+	if caldera and lower_data == null:
+		return
+	_bot_scene = scene
+	_bot_caldera = caldera
+	_bot_top_data = top_data
+	_bot_lower_data = lower_data
+	_bot_bound = true
 
 
 # True when the deck bottom is sitting on the heightmap. Bots outside the
@@ -1515,6 +1759,10 @@ func feet_on_ground(cart: Node3D) -> bool:
 # or a cliff. A hider dropping a shaft may still take that drop. A 45 degree
 # ramp passes. Lava columns are blocked for every role.
 func bot_path_blocked(from: Vector3, to: Vector3, allow_shaft: bool) -> bool:
+	# Silicon carts drive the mesh decks. The heightmap under them is the ocean,
+	# and sampling it on every step does not see a wall.
+	if _on_silicon():
+		return false
 	if bot_spot_lava(to):
 		return true
 	var here := bot_stand_height(from)
@@ -1536,23 +1784,17 @@ func bot_path_blocked(from: Vector3, to: Vector3, allow_shaft: bool) -> bool:
 # Standing height at a spot, including a cave floor under a hole. Bots use the
 # gap against the hunters when they want another level.
 func bot_stand_height(spot: Vector3) -> float:
-	var scene := get_tree().current_scene
-	if scene == null:
+	_bind_bot_terrain()
+	if _bot_scene == null:
 		return NAN
 	var top_h := NAN
 	var low_h := NAN
 	var top_hole := false
-	var top := scene.get_node_or_null("Terrain3D")
-	if top != null:
-		var data = top.get("data")
-		if data != null and bool(data.has_regionp(spot)):
-			top_h = float(data.get_height(spot))
-			top_hole = bool(data.get_control_hole(spot))
-	var lower := scene.get_node_or_null("Terrain3D2")
-	if lower != null:
-		var data = lower.get("data")
-		if data != null and bool(data.has_regionp(spot)):
-			low_h = float(data.get_height(spot))
+	if _bot_top_data != null and bool(_bot_top_data.has_regionp(spot)):
+		top_h = float(_bot_top_data.get_height(spot))
+		top_hole = bool(_bot_top_data.get_control_hole(spot))
+	if _bot_lower_data != null and bool(_bot_lower_data.has_regionp(spot)):
+		low_h = float(_bot_lower_data.get_height(spot))
 	if top_hole and is_finite(low_h):
 		return low_h
 	if is_finite(top_h) and not top_hole:
@@ -1641,8 +1883,8 @@ func _tick_dig_tools() -> void:
 
 func _tick_triggers() -> void:
 	var local = _local()
-	if local and local.alive and local.team != 1:
-		if _action_held or Input.is_physical_key_pressed(KEY_SPACE):
+	if local and local.alive and (local.team == 0 or _ghost_can_shoot(local)):
+		if _action_held or Input.is_physical_key_pressed(Controls.action_key()):
 			_try_fire(local)
 	if _phase != PHASE_HUNT:
 		return
@@ -1658,14 +1900,16 @@ func _cool_fighters(delta: float) -> void:
 
 
 func _hunter_in_laser_range(fighter) -> bool:
-	var hunter = _nearest_fighter(fighter, 0)
-	if hunter == null or hunter.cart == null or not is_instance_valid(hunter.cart):
-		return false
-	if fighter == null or fighter.cart == null or not is_instance_valid(fighter.cart):
-		return false
-	var from_pos: Vector3 = fighter.cart.global_position
-	var to_pos: Vector3 = hunter.cart.global_position
-	return from_pos.distance_to(to_pos) <= LASER_RANGE
+	# The closest cart can stand on another Silicon deck. Count a hunter on this floor.
+	return _nearest_team_gap(fighter, 0) <= LASER_RANGE
+
+
+func _play_cart_sfx(cart, kind: String) -> void:
+	if cart == null or not is_instance_valid(cart):
+		return
+	var sfx := get_node_or_null("/root/Sfx")
+	if sfx != null and sfx.has_method(kind):
+		sfx.call(kind, cart)
 
 
 func _try_whistle(fighter) -> void:
@@ -1681,6 +1925,7 @@ func _try_whistle(fighter) -> void:
 		return
 	fighter.whistles = int(fighter.whistles) + 1
 	fighter.whistle_cd = WHISTLE_GAP
+	_play_cart_sfx(fighter.cart, "whistle")
 
 
 func _bonus_wp(fighter) -> int:
@@ -1709,45 +1954,87 @@ func _hider_action(fighter) -> void:
 	fighter.cart.panic_hop()
 
 
+# Ghosts plant during planning. The first panic in the hunt locks them
+# onto Shoot for the rest of the round.
+func _ghost_action(fighter) -> void:
+	if fighter == null or fighter.cart == null or not is_instance_valid(fighter.cart) or not fighter.alive:
+		return
+	if int(fighter.team) != 2:
+		return
+	if fighter.cart.is_digging():
+		return
+	if fighter.cart.has_planted():
+		fighter.cart.panic_hop()
+		if _phase == PHASE_HUNT:
+			fighter.hunt_panic = true
+		return
+	if _phase == PHASE_PLAN and not bool(fighter.hunt_panic):
+		fighter.cart.start_dig()
+		return
+	_try_fire(fighter)
+
+
+func _ghost_can_shoot(fighter) -> bool:
+	if fighter == null or int(fighter.team) != 2:
+		return false
+	if _phase == PHASE_PLAN:
+		return false
+	if fighter.cart == null or not is_instance_valid(fighter.cart):
+		return false
+	if fighter.cart.is_digging() or fighter.cart.has_planted():
+		return false
+	return true
+
+
+func _ghost_shows_plant(local) -> bool:
+	if local == null or int(local.team) != 2 or bool(local.hunt_panic):
+		return false
+	if _phase == PHASE_PLAN:
+		return true
+	if local.cart == null or not is_instance_valid(local.cart):
+		return false
+	return bool(local.cart.has_planted()) or bool(local.cart.is_digging())
+
+
 func _bot_trigger(fighter) -> void:
 	if fighter.team == 1 or not fighter.alive or fighter.cart == null or not is_instance_valid(fighter.cart):
+		return
+	if float(fighter.fire_cd) > 0.0:
 		return
 	if fighter.brain != null and fighter.brain.has_method("may_fire"):
 		var ready = fighter.brain.call("may_fire")
 		if ready is bool and not bool(ready):
 			return
 	var want := 1 if fighter.team == 0 else 0
-	var prey = _nearest_fighter(fighter, want)
+	var prey = _fighter_within(fighter, want, LASER_RANGE)
 	if prey == null and fighter.team == 0:
-		prey = _nearest_fighter(fighter, 2)
+		prey = _fighter_within(fighter, 2, LASER_RANGE)
 	if prey == null or prey.cart == null or not is_instance_valid(prey.cart):
 		return
 	var aim: Vector3 = prey.cart.global_position - fighter.cart.global_position
 	aim.y = 0.0
-	var aim_len := aim.length()
-	if aim_len > LASER_RANGE or aim.length_squared() < 0.01:
+	if aim.length_squared() < 0.01:
 		return
-	# The chase starts at twice this distance. The bolt still ends at LASER_RANGE.
-	# Ghosts wait until the nose is nearly on the body.
-	var limit := 0.42
-	if int(fighter.team) == 0:
-		limit = 0.7
-	if fighter.cart.drive_forward().angle_to(aim.normalized()) > limit:
+	# A committed chase is enough. Waiting for a tight nose let a b-line pass the target.
+	if fighter.cart.drive_forward().angle_to(aim.normalized()) > 1.15:
 		return
-	_try_fire(fighter)
+	_try_fire(fighter, BOT_LASER_GAP)
 
 
-func _try_fire(fighter) -> void:
+func _try_fire(fighter, gap: float = LASER_GAP) -> void:
 	if fighter == null or not fighter.alive or fighter.team == 1:
 		return
 	if fighter.cart == null or not is_instance_valid(fighter.cart):
 		return
 	# Hunters and ghosts hold their fire through planning.
+	# A buried ghost panics before the shot comes back.
 	if _phase != PHASE_HUNT:
+		return
+	if int(fighter.team) == 2 and (fighter.cart.is_digging() or fighter.cart.has_planted()):
 		return
 	if fighter.fire_cd > 0.0:
 		return
-	fighter.fire_cd = LASER_GAP
+	fighter.fire_cd = gap
 	if _phase == PHASE_HUNT:
 		fighter.shots += 1
 	_spawn_tracer(fighter)
@@ -1763,6 +2050,7 @@ func _spawn_tracer(fighter) -> void:
 	if dir.length_squared() < 0.0001:
 		return
 	dir = dir.normalized()
+	_play_cart_sfx(fighter.cart, "laser")
 	var forward_speed := _forward_speed(fighter.cart, dir)
 	var exclude: Array[RID] = []
 	_collect_rids(fighter.cart, exclude)
@@ -1785,6 +2073,7 @@ func _spawn_tracer(fighter) -> void:
 			hit_dist = dist
 			struck = other
 	var wall_dist := -1.0
+	var floor_hit := false
 	if world:
 		var block := _beam_block(world, origin, dir, LASER_RANGE, exclude)
 		if not block.is_empty():
@@ -1803,7 +2092,12 @@ func _spawn_tracer(fighter) -> void:
 					struck = owner_fighter
 			else:
 				wall_dist = block_dist
-	if struck != null and (wall_dist < 0.0 or hit_dist <= wall_dist + 0.2):
+				floor_hit = bool(block.get("floor", false))
+	# A deck in front of a buried hider is the ground under the beam, not a wall.
+	var slack := 0.2
+	if floor_hit:
+		slack = 5.5
+	if struck != null and (wall_dist < 0.0 or hit_dist <= wall_dist + slack):
 		end = origin + dir * hit_dist
 		if struck.alive and fighter.team != struck.team and struck.cart and is_instance_valid(struck.cart) and struck.cart.has_method("flash_hit"):
 			struck.cart.call("flash_hit")
@@ -1829,7 +2123,10 @@ func _beam_hits_cart(origin: Vector3, dir: Vector3, reach: float, cart: Node3D) 
 	var into: Transform3D = cart.global_transform.affine_inverse()
 	var local_a: Vector3 = into * origin
 	var local_b: Vector3 = into * (origin + dir * reach)
-	return _segment_hits_box(local_a, local_b, min_b, max_b) * reach
+	var direct := _segment_hits_box(local_a, local_b, min_b, max_b)
+	if direct >= 0.0:
+		return direct * reach
+	return _underbelly_hit(origin, dir, reach, cart, min_b, max_b)
 
 
 func _cart_hit_bounds(cart: Node3D) -> Dictionary:
@@ -1846,8 +2143,7 @@ func _cart_hit_bounds(cart: Node3D) -> Dictionary:
 
 
 func _walk_cart_bounds(cart: Node3D) -> Dictionary:
-	var min_b := Vector3(INF, INF, INF)
-	var max_b := Vector3(-INF, -INF, -INF)
+	var span: Array[Vector3] = [Vector3(INF, INF, INF), Vector3(-INF, -INF, -INF)]
 	var found := false
 	var pending: Array[Node] = [cart]
 	while not pending.is_empty():
@@ -1859,22 +2155,14 @@ func _walk_cart_bounds(cart: Node3D) -> Dictionary:
 			var mesh_node := node as MeshInstance3D
 			if mesh_node.mesh:
 				var box := mesh_node.get_aabb()
-				var base := box.position
-				var size := box.size
-				for ix in 2:
-					for iy in 2:
-						for iz in 2:
-							var corner := Vector3(
-								base.x if ix == 0 else base.x + size.x,
-								base.y if iy == 0 else base.y + size.y,
-								base.z if iz == 0 else base.z + size.z)
-							var local: Vector3 = cart.to_local(mesh_node.to_global(corner))
-							min_b.x = minf(min_b.x, local.x)
-							min_b.y = minf(min_b.y, local.y)
-							min_b.z = minf(min_b.z, local.z)
-							max_b.x = maxf(max_b.x, local.x)
-							max_b.y = maxf(max_b.y, local.y)
-							max_b.z = maxf(max_b.z, local.z)
+				_include_corners(cart, mesh_node, box.position, box.size, span)
+				found = true
+		elif node is CollisionShape3D:
+			var shape_node := node as CollisionShape3D
+			if shape_node.shape is BoxShape3D:
+				var block_box := shape_node.shape as BoxShape3D
+				var half := block_box.size * 0.5
+				_include_corners(cart, shape_node, -half, block_box.size, span)
 				found = true
 		for child in node.get_children():
 			if str(child.name) == "TeamFlag" or str(child.name) == "DeadTag":
@@ -1882,7 +2170,114 @@ func _walk_cart_bounds(cart: Node3D) -> Dictionary:
 			pending.append(child)
 	if not found:
 		return {}
-	return {"min": min_b, "max": max_b}
+	return {"min": span[0], "max": span[1]}
+
+
+func _include_corners(cart: Node3D, node: Node3D, base: Vector3, size: Vector3, span: Array[Vector3]) -> void:
+	var low: Vector3 = span[0]
+	var high: Vector3 = span[1]
+	for ix in 2:
+		for iy in 2:
+			for iz in 2:
+				var corner := Vector3(
+					base.x if ix == 0 else base.x + size.x,
+					base.y if iy == 0 else base.y + size.y,
+					base.z if iz == 0 else base.z + size.z)
+				var local: Vector3 = cart.to_local(node.to_global(corner))
+				low.x = minf(low.x, local.x)
+				low.y = minf(low.y, local.y)
+				low.z = minf(low.z, local.z)
+				high.x = maxf(high.x, local.x)
+				high.y = maxf(high.y, local.y)
+				high.z = maxf(high.z, local.z)
+	span[0] = low
+	span[1] = high
+
+
+# The drawn beam stays on the aim line. Damage also covers the column under
+# that line, from the beam down to the first floor. A planted body and the
+# blocks on its deck sit in that column. The next deck stops the column.
+func _underbelly_hit(origin: Vector3, dir: Vector3, reach: float, cart: Node3D, min_b: Vector3, max_b: Vector3) -> float:
+	var world_min := Vector3(INF, INF, INF)
+	var world_max := Vector3(-INF, -INF, -INF)
+	for ix in 2:
+		for iy in 2:
+			for iz in 2:
+				var local := Vector3(
+					min_b.x if ix == 0 else max_b.x,
+					min_b.y if iy == 0 else max_b.y,
+					min_b.z if iz == 0 else max_b.z)
+				var world: Vector3 = cart.to_global(local)
+				world_min.x = minf(world_min.x, world.x)
+				world_min.y = minf(world_min.y, world.y)
+				world_min.z = minf(world_min.z, world.z)
+				world_max.x = maxf(world_max.x, world.x)
+				world_max.y = maxf(world_max.y, world.y)
+				world_max.z = maxf(world_max.z, world.z)
+	var end := origin + dir * reach
+	var delta := end - origin
+	var along := _segment_hits_xz(origin, delta, world_min, world_max)
+	if along < 0.0:
+		return -1.0
+	var at := origin + delta * along
+	if world_min.y > at.y + LASER_RADIUS:
+		return -1.0
+	# The thin segment already owns a body that reaches the beam.
+	if world_max.y >= at.y - 0.15:
+		return -1.0
+	var floor_y: float = _column_floor(cart, at)
+	if world_max.y < floor_y - 0.2:
+		return -1.0
+	return along * reach
+
+
+# First solid under the beam. The cart body is skipped so the deck under a
+# planted hider is the stop. A miss keeps the short curtain.
+func _column_floor(cart: Node3D, at: Vector3) -> float:
+	var space := cart.get_world_3d()
+	if space == null:
+		return at.y - LASER_UNDER
+	var query := PhysicsRayQueryParameters3D.create(at, at + Vector3.DOWN * 120.0)
+	query.collision_mask = 1 | 2 | 4
+	query.collide_with_areas = false
+	query.exclude = [cart.get_rid()]
+	var hit := space.direct_space_state.intersect_ray(query)
+	if hit.is_empty():
+		return at.y - LASER_UNDER
+	var collider = hit.get("collider")
+	if collider is CharacterBody3D:
+		return at.y - LASER_UNDER
+	var hit_pos: Vector3 = hit.position
+	return hit_pos.y
+
+
+func _segment_hits_xz(origin: Vector3, delta: Vector3, min_b: Vector3, max_b: Vector3) -> float:
+	var tmin := 0.0
+	var tmax := 1.0
+	for axis in 3:
+		if axis == 1:
+			continue
+		var start_axis: float = origin[axis]
+		var step_axis: float = delta[axis]
+		var low: float = min_b[axis]
+		var high: float = max_b[axis]
+		if absf(step_axis) < 0.0000001:
+			if start_axis < low or start_axis > high:
+				return -1.0
+			continue
+		var t1 := (low - start_axis) / step_axis
+		var t2 := (high - start_axis) / step_axis
+		if t1 > t2:
+			var swap := t1
+			t1 = t2
+			t2 = swap
+		tmin = maxf(tmin, t1)
+		tmax = minf(tmax, t2)
+		if tmin > tmax:
+			return -1.0
+	if tmax < 0.0 or tmin > 1.0:
+		return -1.0
+	return clampf(tmin, 0.0, 1.0)
 
 
 func _beam_cart_span(origin: Vector3, dir: Vector3, reach: float, cart: Node3D) -> Vector2:
@@ -2023,7 +2418,8 @@ func _beam_block(world: World3D, origin: Vector3, dir: Vector3, reach: float, ex
 			traveled += maxf(step, 0.05) + 0.05
 			from = hit.position + dir * 0.08
 			continue
-		return {"distance": traveled + step, "cart": owner}
+		var on_floor := normal.y > 0.45
+		return {"distance": traveled + step, "cart": owner, "floor": on_floor}
 	return {}
 
 
@@ -2364,6 +2760,7 @@ func _apply_hit(attacker, target, amount: int) -> void:
 	var same_team := int(attacker.team) == int(target.team)
 	if not attacker_alive or not target_alive or same_team:
 		return
+	_play_cart_sfx(target.cart, "damage")
 	var pool := maxi(int(target.hits_per_heart), 1)
 	var fill := int(target.heart_fill) + amount
 	target.heart_fill = fill
@@ -2508,6 +2905,30 @@ func _alive_on(team: int) -> int:
 		if fighter.team == team and fighter.alive and not fighter.dummy:
 			count += 1
 	return count
+
+
+func _fighter_within(source, team: int, reach: float):
+	var best = null
+	var best_distance := reach + 1.0
+	if source == null or source.cart == null or not is_instance_valid(source.cart):
+		return null
+	var origin: Vector3 = source.cart.global_position
+	for other in _fighters:
+		if other == source or not bool(other.alive) or bool(other.dummy) or int(other.team) != team:
+			continue
+		if other.cart == null or not is_instance_valid(other.cart):
+			continue
+		var spot: Vector3 = other.cart.global_position
+		# A cart on another Silicon deck is not in front of the nose.
+		if not _BotBrain.shares_floor(_on_silicon(), origin.y, spot.y, float(_BotBrain.DECK_SHOT)):
+			continue
+		var flat := Vector2(origin.x - spot.x, origin.z - spot.z)
+		var distance := flat.length()
+		if distance > reach or distance >= best_distance:
+			continue
+		best_distance = distance
+		best = other
+	return best
 
 
 func _nearest_fighter(source, team: int):
@@ -2869,28 +3290,62 @@ func keep_bot_grounded(cart: CharacterBody3D) -> void:
 	var fighter = _fighter_for(cart)
 	if fighter == null or not bool(fighter.bot) or not bool(fighter.alive):
 		return
-	if _cart_grounded(cart):
-		return
 	var scene := get_tree().current_scene
 	if scene == null:
 		return
 	var pos: Vector3 = cart.global_position
-	# The deck center only. A corner buried in a rock was lifting the
-	# whole cart up the face.
-	var feet_y := pos.y - 0.4
+	# Deck bots sit far above the ocean heightmap. Sampling it every physics
+	# frame only to leave them where they are is the hunt hitch.
+	if _on_silicon() and pos.y > 8.0:
+		return
+	var points := PackedVector3Array()
 	if cart.has_method("body_support_points"):
 		var reported = cart.call("body_support_points")
-		if reported is PackedVector3Array and not reported.is_empty():
-			var center_point: Vector3 = reported[0]
-			feet_y = center_point.y
-	var height := _sample_floor(scene, Vector3(pos.x, feet_y, pos.z), pos.y)
+		if reported is PackedVector3Array:
+			points = reported
+	var center := Vector3(pos.x, pos.y - 0.4, pos.z)
+	if not points.is_empty():
+		center = points[0]
+	var height := _sample_floor(scene, center, pos.y)
 	if not is_finite(height):
 		return
-	var sink: float = height - feet_y
-	var lift := support_lift(sink, false, cart.velocity.y > 1.0)
+	# Positive when that point is under the heightmap.
+	var sink: float = height - center.y
+	# Corners take turns. The center sample still runs every physics frame.
+	var corner_turn := int(cart.get_instance_id() + Engine.get_physics_frames()) % 3
+	if absf(sink) < 1.2 and points.size() > 1 and corner_turn == 0:
+		for corner_i in points.size():
+			if corner_i == 0:
+				continue
+			var corner: Vector3 = points[corner_i]
+			var corner_h := _sample_floor(scene, corner, pos.y)
+			if not is_finite(corner_h):
+				continue
+			# A rock face is much taller than the deck. Leave that corner alone.
+			if absf(corner_h - height) > 1.0:
+				continue
+			var corner_sink: float = corner_h - corner.y
+			if corner_sink > sink:
+				sink = corner_sink
+	var grounded := _cart_grounded(cart)
+	var lift := 0.0
+	if grounded:
+		if sink < 0.05:
+			return
+		lift = minf(sink, 0.22)
+	else:
+		var clearance := _bot_floor_clearance(scene)
+		lift = support_lift(sink + clearance, false, cart.velocity.y > 1.0)
 	if absf(lift) < 0.001:
 		return
 	_lift_cart(cart, Vector3(pos.x, pos.y + lift, pos.z))
+
+
+func _bot_floor_clearance(scene: Node) -> float:
+	var title := str(scene.name)
+	if title == "Nitro City" or title == "The Silicon Underground":
+		return 0.08
+	return 0.0
 
 
 # How far to move a bot on y so the deck center sits 1 cm clear of the floor.
@@ -2913,17 +3368,25 @@ func _sample_floor(scene: Node, at: Vector3, body_y: float) -> float:
 	var top_h := NAN
 	var low_h := NAN
 	var top_hole := false
-	var top := scene.get_node_or_null("Terrain3D")
-	if top != null:
-		var data = top.get("data")
-		if data != null and bool(data.has_regionp(probe)):
-			top_h = float(data.get_height(probe))
-			top_hole = bool(data.get_control_hole(probe))
-	var lower := scene.get_node_or_null("Terrain3D2")
-	if lower != null:
-		var data = lower.get("data")
-		if data != null and bool(data.has_regionp(probe)):
-			low_h = float(data.get_height(probe))
+	_bind_bot_terrain()
+	if _bot_bound:
+		if _bot_top_data != null and bool(_bot_top_data.has_regionp(probe)):
+			top_h = float(_bot_top_data.get_height(probe))
+			top_hole = bool(_bot_top_data.get_control_hole(probe))
+		if _bot_lower_data != null and bool(_bot_lower_data.has_regionp(probe)):
+			low_h = float(_bot_lower_data.get_height(probe))
+	else:
+		var top := scene.get_node_or_null("Terrain3D")
+		if top != null:
+			var data = top.get("data")
+			if data != null and bool(data.has_regionp(probe)):
+				top_h = float(data.get_height(probe))
+				top_hole = bool(data.get_control_hole(probe))
+		var lower := scene.get_node_or_null("Terrain3D2")
+		if lower != null:
+			var data = lower.get("data")
+			if data != null and bool(data.has_regionp(probe)):
+				low_h = float(data.get_height(probe))
 	var in_cave := false
 	if is_finite(top_h):
 		if top_hole:
@@ -3335,6 +3798,38 @@ func _terrain_height(scene: Node, spot: Vector3) -> float:
 	if data == null:
 		return NAN
 	return float(data.get_height(spot))
+
+
+func _marker_team(marker: Node3D) -> int:
+	var label := str(marker.name)
+	if label.begins_with("SpawnPointHunter"):
+		return 0
+	if label.begins_with("SpawnPointHider"):
+		return 1
+	if label.begins_with("SpawnPointGhost"):
+		return 2
+	return -1
+
+
+# Role names on every marker mean each team uses its own points.
+# A numbered ring, such as Caldera or Nitro, stays in slot order.
+func _role_spawn_pools(marks: Array[Node3D]) -> Array:
+	var hunters: Array[Node3D] = []
+	var hiders: Array[Node3D] = []
+	var ghosts: Array[Node3D] = []
+	for marker in marks:
+		var team := _marker_team(marker)
+		if team < 0:
+			return []
+		if team == 0:
+			hunters.append(marker)
+		elif team == 1:
+			hiders.append(marker)
+		else:
+			ghosts.append(marker)
+	if hunters.is_empty() or hiders.is_empty() or ghosts.is_empty():
+		return []
+	return [hunters, hiders, ghosts]
 
 
 func _markers(scene: Node) -> Array[Node3D]:
@@ -4069,37 +4564,30 @@ func _build_hud() -> void:
 
 	_action = Button.new()
 	_action.focus_mode = Control.FOCUS_NONE
-	_action.text = "Shoot"
+	_action.set_meta("sfx_quiet", true)
+	_action.text = "Shoot(Space)"
 	_use_game_font(_action)
-	_action.add_theme_font_size_override("font_size", 22)
+	UiSkin.dress_button(_action, UiSkin.RED, Vector2.ZERO, 30)
 	_action.anchor_left = 0.5
 	_action.anchor_right = 0.5
 	_action.anchor_top = 1.0
 	_action.anchor_bottom = 1.0
-	_action.offset_left = -90.0
-	_action.offset_top = -92.0
-	_action.offset_right = 90.0
-	_action.offset_bottom = -36.0
 	_action.pressed.connect(_on_action_click)
 	_action.button_down.connect(func() -> void: _action_held = true)
 	_action.button_up.connect(func() -> void: _action_held = false)
 	_hud.add_child(_action)
 	_whistle = Button.new()
-	_whistle.focus_mode = Control.FOCUS_NONE
-	_whistle.text = "Whistle"
+	_whistle.text = "Whistle(T)"
 	_use_game_font(_whistle)
-	_whistle.add_theme_font_size_override("font_size", 22)
+	UiSkin.dress_button(_whistle, UiSkin.BLUE, Vector2.ZERO, 30)
 	_whistle.anchor_left = 0.5
 	_whistle.anchor_right = 0.5
 	_whistle.anchor_top = 1.0
 	_whistle.anchor_bottom = 1.0
-	_whistle.offset_left = -280.0
-	_whistle.offset_top = -92.0
-	_whistle.offset_right = -100.0
-	_whistle.offset_bottom = -36.0
 	_whistle.visible = false
 	_whistle.pressed.connect(_on_whistle_click)
 	_hud.add_child(_whistle)
+	_place_action_buttons(false)
 	_skip_wait = Button.new()
 	_skip_wait.focus_mode = Control.FOCUS_NONE
 	_skip_wait.text = "Skip Wait"
@@ -4117,8 +4605,7 @@ func _build_hud() -> void:
 	_hud.add_child(_skip_wait)
 
 	_build_roster()
-	_build_map_label()
-	_build_hearts()
+	_build_corner()
 	_build_stats()
 	_build_tally()
 	_refresh_hud()
@@ -4140,7 +4627,7 @@ func _build_roster() -> void:
 	column.add_theme_constant_override("separation", 2)
 	_roster.add_child(column)
 	var title := _make_label(20, Color(0.95, 0.94, 0.9))
-	title.text = _map_name()
+	title.text = "Teams"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	column.add_child(title)
 	for team in 3:
@@ -4168,25 +4655,53 @@ func _build_roster() -> void:
 				icons.append(icon)
 			var name_label := _make_label(16, Color(0.94, 0.94, 0.92))
 			name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			row.add_child(name_label)
+			var name_pad := MarginContainer.new()
+			name_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			name_pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			name_pad.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+			name_pad.add_theme_constant_override("margin_top", 10)
+			name_pad.add_child(name_label)
+			row.add_child(name_pad)
 			fighter.name_label = name_label
 			fighter.heart_icons = icons
 
 
-func _build_map_label() -> void:
-	_map_label = _make_label(18, Color(0.96, 0.95, 0.9))
-	_map_label.text = _map_name()
+func _build_corner() -> void:
+	var column := VBoxContainer.new()
+	column.anchor_left = 1.0
+	column.anchor_right = 1.0
+	column.anchor_top = 1.0
+	column.anchor_bottom = 1.0
+	column.offset_left = -430.0
+	column.offset_top = -268.0
+	column.offset_right = -16.0
+	column.offset_bottom = -16.0
+	column.alignment = BoxContainer.ALIGNMENT_END
+	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_theme_constant_override("separation", 6)
+	_hud.add_child(column)
+
+	var hearts := HBoxContainer.new()
+	hearts.alignment = BoxContainer.ALIGNMENT_END
+	hearts.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hearts.add_theme_constant_override("separation", 10)
+	hearts.size_flags_horizontal = Control.SIZE_SHRINK_END
+	column.add_child(hearts)
+	_own_hearts.clear()
+	for _heart in 3:
+		var icon := HeartIcon.new()
+		icon.setup(36.0)
+		hearts.add_child(icon)
+		_own_hearts.append(icon)
+
+	_map_label = _make_label(20, Color(0.96, 0.95, 0.9))
 	_map_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_map_label.clip_text = true
-	_map_label.anchor_left = 1.0
-	_map_label.anchor_right = 1.0
-	_map_label.anchor_top = 1.0
-	_map_label.anchor_bottom = 1.0
-	_map_label.offset_left = -560.0
-	_map_label.offset_top = -92.0
-	_map_label.offset_right = -12.0
-	_map_label.offset_bottom = -52.0
-	_hud.add_child(_map_label)
+	_map_label.text = "Arena : %s" % _map_name()
+	column.add_child(_map_label)
+	_song_label = _make_label(20, Color(0.96, 0.95, 0.9))
+	_song_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_song_label.text = "Song : %s" % _song_name()
+	column.add_child(_song_label)
 
 
 func _map_name() -> String:
@@ -4196,29 +4711,37 @@ func _map_name() -> String:
 	return str(scene.name)
 
 
-func _build_hearts() -> void:
-	var row := HBoxContainer.new()
-	row.anchor_left = 1.0
-	row.anchor_right = 1.0
-	row.anchor_top = 1.0
-	row.anchor_bottom = 1.0
-	row.offset_left = -164.0
-	row.offset_top = -46.0
-	row.offset_right = -12.0
-	row.offset_bottom = -10.0
-	row.alignment = BoxContainer.ALIGNMENT_END
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_theme_constant_override("separation", 4)
-	_hud.add_child(row)
-	var caption := _make_label(16, Color(0.95, 0.9, 0.88))
-	caption.text = "Hearts"
-	row.add_child(caption)
-	_own_hearts.clear()
-	for _heart in 3:
-		var icon := HeartIcon.new()
-		icon.setup(26.0)
-		row.add_child(icon)
-		_own_hearts.append(icon)
+func _song_name() -> String:
+	var music := get_node_or_null("/root/Music")
+	if music != null and music.has_method("track_name"):
+		return str(music.call("track_name"))
+	return ""
+
+
+func _place_action_buttons(show_whistle: bool) -> void:
+	var width := 540.0
+	var height := 168.0
+	var bottom := -120.0
+	var top := bottom - height
+	if _action == null:
+		return
+	if show_whistle and _whistle != null:
+		var gap := 28.0
+		_whistle.offset_left = -(width + gap * 0.5)
+		_whistle.offset_right = -gap * 0.5
+		_action.offset_left = gap * 0.5
+		_action.offset_right = width + gap * 0.5
+	else:
+		_action.offset_left = -width * 0.5
+		_action.offset_right = width * 0.5
+	_action.offset_top = top
+	_action.offset_bottom = bottom
+	if _whistle != null:
+		_whistle.offset_top = top
+		_whistle.offset_bottom = bottom
+	_action.pivot_offset = _action.size * 0.5
+	if _whistle != null:
+		_whistle.pivot_offset = _whistle.size * 0.5
 
 
 func _build_stats() -> void:
@@ -4236,26 +4759,52 @@ func _build_stats() -> void:
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", 6)
 	_stats.add_child(column)
-	var title := _make_label(20, Color(0.95, 0.94, 0.9))
-	title.text = "Hunter loadout"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	column.add_child(title)
+	_stats_open = true
+	_stats_fold_phase = -1
+	_stats_toggle = Button.new()
+	_stats_toggle.focus_mode = Control.FOCUS_NONE
+	_stats_toggle.text = "Stats"
+	_use_game_font(_stats_toggle)
+	_stats_toggle.add_theme_font_size_override("font_size", 18)
+	_stats_toggle.custom_minimum_size = Vector2(0, 32)
+	_stats_toggle.pressed.connect(_on_stats_toggle)
+	column.add_child(_stats_toggle)
+	_stats_body = VBoxContainer.new()
+	_stats_body.add_theme_constant_override("separation", 6)
+	column.add_child(_stats_body)
 	_stat_labels.clear()
 	_stat_buttons.clear()
-	_add_stat_row(column, "Defense", "defense")
-	_add_stat_row(column, "Speed", "speed")
-	_add_stat_row(column, "Damage", "damage")
+	_add_stat_row(_stats_body, "Defense", "defense")
+	_add_stat_row(_stats_body, "Speed", "speed")
+	_add_stat_row(_stats_body, "Damage", "damage")
 	for _line in 6:
 		var detail := _make_label(15, Color(0.86, 0.88, 0.84))
 		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		column.add_child(detail)
+		_stats_body.add_child(detail)
 		_stat_labels.append(detail)
 	_lock_button = Button.new()
 	_lock_button.focus_mode = Control.FOCUS_NONE
 	_use_game_font(_lock_button)
 	_lock_button.text = "Lock In"
 	_lock_button.pressed.connect(_on_lock_pressed)
-	column.add_child(_lock_button)
+	_stats_body.add_child(_lock_button)
+	_apply_stats_fold()
+
+
+func _on_stats_toggle() -> void:
+	_stats_open = not _stats_open
+	_apply_stats_fold()
+
+
+func _apply_stats_fold() -> void:
+	if _stats_body != null:
+		_stats_body.visible = _stats_open
+	if _stats == null:
+		return
+	if _stats_open:
+		_stats.offset_bottom = 882.0
+	else:
+		_stats.offset_bottom = _stats.offset_top + 56.0
 
 
 func _add_stat_row(column: VBoxContainer, caption: String, stat: String) -> void:
@@ -4297,11 +4846,11 @@ func _build_tally() -> void:
 	_tally.anchor_right = 0.5
 	_tally.anchor_top = 0.5
 	_tally.anchor_bottom = 0.5
-	_tally.offset_left = -280.0
-	_tally.offset_top = -270.0
-	_tally.offset_right = 280.0
-	_tally.offset_bottom = 270.0
-	_tally.add_theme_stylebox_override("panel", _panel_style())
+	_tally.offset_left = -460.0
+	_tally.offset_top = -430.0
+	_tally.offset_right = 460.0
+	_tally.offset_bottom = 430.0
+	_tally.add_theme_stylebox_override("panel", UiSkin.big_style())
 	_tally.visible = false
 	_hud.add_child(_tally)
 	var column := VBoxContainer.new()
@@ -4315,16 +4864,19 @@ func _build_tally() -> void:
 	_tally_wp.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_tally_wp)
 	_tally_lines.clear()
-	for _line in 6:
-		var line := _make_label(18, Color(0.9, 0.91, 0.88))
+	for line_index in 6:
+		var band := PanelContainer.new()
+		band.add_theme_stylebox_override("panel", UiSkin.long_style(UiSkin.cycle(line_index)))
+		band.custom_minimum_size = Vector2(0, 58)
+		var line := _make_label(18, UiSkin.INK)
 		line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		column.add_child(line)
+		band.add_child(line)
+		column.add_child(band)
 		_tally_lines.append(line)
 	var back := Button.new()
-	back.focus_mode = Control.FOCUS_NONE
-	back.text = "Back to the client"
-	back.custom_minimum_size = Vector2(220, 44)
+	back.text = "Back to Lobby"
 	_use_game_font(back)
+	UiSkin.dress_button(back, UiSkin.GREEN, Vector2(420, 84), 24)
 	back.pressed.connect(_on_back)
 	column.add_child(back)
 
@@ -4364,6 +4916,7 @@ func _refresh_hud() -> void:
 		_skip_wait.visible = _phase == PHASE_INTRO or _phase == PHASE_PLAN or _phase == PHASE_TO_HUNT
 	_refresh_roster()
 	_refresh_own_hearts(local)
+	_refresh_corner()
 	_refresh_stats(local)
 
 
@@ -4395,10 +4948,10 @@ func _refresh_action(local) -> void:
 		if _action == null:
 			_refresh_whistle(local)
 			return
-		var mates := _living_teammates(local)
+		var mates := _team_views(local)
 		_action.visible = true
 		_action.disabled = mates.is_empty()
-		_action.text = "Dead Cam"
+		_action.text = _action_caption(local)
 		_refresh_whistle(local)
 		return
 	_clear_dead_cam(local)
@@ -4412,33 +4965,56 @@ func _refresh_action(local) -> void:
 	_action.disabled = false
 	if local.team == 1:
 		_action.visible = _phase == PHASE_PLAN or _phase == PHASE_HUNT
-		if local.cart.is_digging():
-			_action.text = "Planting"
-		elif local.cart.has_planted():
-			_action.text = "Panic"
-		else:
-			_action.text = "Plant"
+		_action.text = _action_caption(local)
+		if not local.cart.is_digging() and not local.cart.has_planted():
 			var grounded := _cart_grounded(local.cart)
 			_action.disabled = not grounded
+	elif local.team == 2:
+		_refresh_ghost_button(local)
 	else:
 		_action.visible = _phase == PHASE_HUNT
-		_action.text = "Shoot"
+		_action.text = _action_caption(local)
 	_refresh_whistle(local)
+
+
+func _refresh_ghost_button(local) -> void:
+	var planted := false
+	var digging := false
+	if local.cart != null and is_instance_valid(local.cart):
+		planted = bool(local.cart.has_planted())
+		digging = bool(local.cart.is_digging())
+	var panic_up := (planted or digging) and not bool(local.hunt_panic)
+	if _phase == PHASE_PLAN:
+		_action.visible = true
+		_action.text = _action_caption(local)
+		if not digging and not planted:
+			_action.disabled = not _cart_grounded(local.cart)
+		return
+	if panic_up and (_phase == PHASE_TO_HUNT or _phase == PHASE_HUNT or _phase == PHASE_TO_END):
+		_action.visible = true
+		_action.disabled = false
+		_action.text = _action_caption(local)
+		return
+	if _phase == PHASE_HUNT:
+		_action.visible = true
+		_action.disabled = false
+		_action.text = _action_caption(local)
+		return
+	_action.visible = false
 
 
 func _dead_cam_open() -> bool:
 	return _phase == PHASE_PLAN or _phase == PHASE_TO_HUNT or _phase == PHASE_HUNT or _phase == PHASE_TO_END
 
 
-# Living carts on the local team. Other teams are left out so a dead
-# player cannot open an enemy camera.
-func _living_teammates(local) -> Array:
+# Every cart on your team, you included, living or down. Other teams stay out.
+func _team_views(local) -> Array:
 	var mates: Array = []
 	if local == null:
 		return mates
 	var team := int(local.team)
 	for fighter in _fighters:
-		if fighter == local or int(fighter.team) != team or not bool(fighter.alive):
+		if fighter == null or int(fighter.team) != team:
 			continue
 		if fighter.cart == null or not is_instance_valid(fighter.cart):
 			continue
@@ -4449,7 +5025,7 @@ func _living_teammates(local) -> Array:
 func _sync_dead_cam(local) -> void:
 	if not _dead_cam_on:
 		_action_held = false
-	var mates := _living_teammates(local)
+	var mates := _team_views(local)
 	if _spectate == null or int(mates.find(_spectate)) < 0:
 		if mates.is_empty():
 			_spectate = null
@@ -4460,7 +5036,7 @@ func _sync_dead_cam(local) -> void:
 
 
 func _cycle_dead_cam(local) -> void:
-	var mates := _living_teammates(local)
+	var mates := _team_views(local)
 	if mates.is_empty():
 		_spectate = null
 	else:
@@ -4498,21 +5074,55 @@ func _apply_dead_cam(local) -> void:
 			on = fighter == _spectate
 		elif fighter == local:
 			on = true
-		fighter.cart.call("set_view_active", on)
+		var chase: bool = on and _spectate != null
+		fighter.cart.call("set_view_active", on, chase)
+
+
+func _action_caption(local = null) -> String:
+	var key := Controls.key_name(Controls.action_key())
+	if local == null:
+		return "Shoot(%s)" % key
+	var alive: bool = bool(local.alive)
+	if not alive:
+		return "Swap Cam(%s)" % key
+	var team: int = int(local.team)
+	if team == 1 or _ghost_shows_plant(local):
+		var planted := false
+		if local.cart != null and is_instance_valid(local.cart) and bool(local.cart.has_planted()):
+			planted = true
+		if planted:
+			return "Panic(%s)" % key
+		return "Plant(%s)" % key
+	return "Shoot(%s)" % key
+
+
+func _whistle_caption() -> String:
+	return "Whistle(%s)" % Controls.key_name(Controls.whistle_key())
+
+
+func _refresh_corner() -> void:
+	if _map_label:
+		_map_label.text = "Arena : %s" % _map_name()
+	if _song_label:
+		_song_label.text = "Song : %s" % _song_name()
 
 
 func _refresh_whistle(local) -> void:
 	if _whistle == null:
 		return
+	var show := false
 	var planted := false
 	if local != null and bool(local.alive) and int(local.team) == 1:
+		show = _phase == PHASE_PLAN or _phase == PHASE_TO_HUNT or _phase == PHASE_HUNT or _phase == PHASE_TO_END
 		if local.cart != null and is_instance_valid(local.cart) and local.cart.has_planted():
 			planted = _phase == PHASE_HUNT
-	_whistle.visible = planted
-	if not planted:
+	_whistle.visible = show
+	_whistle.text = _whistle_caption()
+	_place_action_buttons(show)
+	if not show:
 		return
 	var cooling := float(local.whistle_cd) > 0.0
-	_whistle.disabled = cooling or not _hunter_in_laser_range(local)
+	_whistle.disabled = not planted or cooling or not _hunter_in_laser_range(local)
 
 
 func _on_whistle_click() -> void:
@@ -4523,7 +5133,7 @@ func _on_whistle_click() -> void:
 func _refresh_objective(local) -> void:
 	if _objective == null:
 		return
-	var show := local != null and (_phase == PHASE_PLAN or _phase == PHASE_TO_HUNT or _phase == PHASE_HUNT or _phase == PHASE_TO_END)
+	var show := local != null and (_phase == PHASE_PLAN or _phase == PHASE_TO_HUNT)
 	_objective.visible = show
 	if not show:
 		return
@@ -4723,6 +5333,11 @@ func _refresh_stats(local) -> void:
 		on_team = int(local.team) == 0
 	var show := on_team and _phase != PHASE_INTRO and _phase != PHASE_TALLY and _phase != PHASE_NONE
 	_stats.visible = show
+	if _phase != _stats_fold_phase:
+		if _phase == PHASE_HUNT:
+			_stats_open = false
+		_stats_fold_phase = _phase
+	_apply_stats_fold()
 	if not show or local == null:
 		return
 	var stats_locked := false
@@ -4811,10 +5426,12 @@ func _on_action_click() -> void:
 		if _dead_cam_open():
 			_cycle_dead_cam(local)
 			if _action:
-				_action.text = "Dead Cam"
+				_action.text = _action_caption(local)
 		return
 	if local.team == 1:
 		_hider_action(local)
+	elif local.team == 2:
+		_ghost_action(local)
 	else:
 		_try_fire(local)
 
@@ -4922,6 +5539,7 @@ class Fighter:
 	var whistle_cd := 0.0
 	var alive := true
 	var panicked := false
+	var hunt_panic := false
 	var tools_ready := false
 	var hide_mark := false
 	var hide_step := 0

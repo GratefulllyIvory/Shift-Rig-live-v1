@@ -4,7 +4,7 @@ extends Node2D
 # stop the song. Browser playback does not honor a file loop, so the player
 # starts the same stream again when it ends.
 
-const LOBBY := "Chicken Littles Rain Dance"
+const LOBBY := "Lobby Music"
 const MAP_TRACK := {
 	"The Caldera of Chicken Little": "Chicken Littles Rain Dance",
 	"The Silicon Underground": "Darkneon Revival",
@@ -55,6 +55,16 @@ func _input(event: InputEvent) -> void:
 	else:
 		return
 	_active.play()
+
+
+func play_lobby() -> void:
+	_play(LOBBY)
+
+
+func track_name() -> String:
+	if _active != null and is_instance_valid(_active):
+		return str(_active.name)
+	return LOBBY
 
 
 func _play(node_name: String) -> void:
