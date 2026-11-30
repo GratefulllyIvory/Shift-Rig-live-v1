@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://byi1s23radyxc"
+path="res://.godot/imported/Nitro city.mp3-148715956f839121b6f05d1b37b16577.mp3str"
+
+[deps]
+
+source_file="res://musicandsfx/Nitro city.mp3"
+dest_files=["res://.godot/imported/Nitro city.mp3-148715956f839121b6f05d1b37b16577.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

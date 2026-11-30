@@ -1,0 +1,21 @@
+[gd_scene format=3 uid="uid://robld02rbuvm"]
+
+[ext_resource type="Script" uid="uid://dqf6uyu1bf164" path="res://RigBases/basecart.gd" id="1_sshdj"]
+[ext_resource type="PackedScene" uid="uid://c4oqpluso1o4s" path="res://RigBases/basecart.glb" id="2_rppot"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_rppot"]
+size = Vector3(9.366409, 3.5683594, 8.224197)
+
+[node name="basecart" type="CharacterBody3D" unique_id=108970685]
+transform = Transform3D(0.3, 0, 0, 0, 0.3, 0, 0, 0, 0.3, 0, 0, 0)
+script = ExtResource("1_sshdj")
+
+[node name="basecart" parent="." unique_id=205041995 instance=ExtResource("2_rppot")]
+
+[node name="Camera3D" type="Camera3D" parent="." unique_id=479776800]
+transform = Transform3D(0.16224375, -2.4571276, 9.692069, -0.045825075, 9.69306, 2.458146, -9.998579, -0.08429586, 0.14600404, 15.204868, 8.509683, -0.33340275)
+current = false
+
+[node name="CollisionShape3D2" type="CollisionShape3D" parent="." unique_id=444367134]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.8963243, 0.47637984, -0.018211365)
+shape = SubResource("BoxShape3D_rppot")

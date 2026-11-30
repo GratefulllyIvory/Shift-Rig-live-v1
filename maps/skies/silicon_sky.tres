@@ -1,0 +1,23 @@
+[gd_resource type="Environment" format=3 uid="uid://c1caw32613ge3"]
+
+[ext_resource type="Texture2D" uid="uid://evrnc2wavg31" path="res://maps/skies/silicon_grid.jpg" id="1_pan"]
+
+[sub_resource type="PanoramaSkyMaterial" id="PanoramaSkyMaterial_gal"]
+panorama = ExtResource("1_pan")
+energy_multiplier = 0.9
+
+[sub_resource type="Sky" id="Sky_gal"]
+sky_material = SubResource("PanoramaSkyMaterial_gal")
+
+[resource]
+background_mode = 2
+background_energy_multiplier = 0.75
+sky = SubResource("Sky_gal")
+ambient_light_source = 3
+ambient_light_energy = 0.06
+reflected_light_source = 2
+tonemap_mode = 3
+tonemap_exposure = 0.8
+glow_enabled = true
+glow_intensity = 0.45
+glow_bloom = 0.08

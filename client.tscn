@@ -1,0 +1,90 @@
+[gd_scene format=3 uid="uid://c37nn2bs515t4"]
+
+[ext_resource type="Script" uid="uid://bmkpn1hl4yb5g" path="res://Scripts/client.gd" id="1_lgb4g"]
+
+[node name="Client" type="Node2D" unique_id=65487828]
+script = ExtResource("1_lgb4g")
+
+[node name="NormalMatch" type="Button" parent="." unique_id=1483048086]
+offset_left = 346.0
+offset_top = 95.0
+offset_right = 743.0
+offset_bottom = 176.0
+text = "Queue For Normal Match"
+
+[node name="Button2" type="Button" parent="." unique_id=1739027258]
+offset_left = 353.0
+offset_top = 209.0
+offset_right = 736.0
+offset_bottom = 303.0
+text = "Queue for Ranked"
+
+[node name="Button3" type="Button" parent="." unique_id=266873814]
+offset_left = 350.0
+offset_top = 347.0
+offset_right = 744.0
+offset_bottom = 447.0
+text = "Create A Lobby"
+
+[node name="Button4" type="Button" parent="." unique_id=132714544]
+offset_left = 351.0
+offset_top = 496.0
+offset_right = 745.0
+offset_bottom = 596.0
+text = "Join a Race"
+
+[node name="playername" type="Label" parent="." unique_id=812531245]
+offset_left = 6.0
+offset_top = 10.0
+offset_right = 236.0
+offset_bottom = 44.0
+text = "Player Name"
+
+[node name="playerrank" type="Label" parent="." unique_id=217147746]
+offset_left = 8.0
+offset_top = 47.0
+offset_right = 180.0
+offset_bottom = 79.0
+text = "rank"
+
+[node name="Leaderboardgray" type="ColorRect" parent="." unique_id=1595124023]
+offset_left = 819.0
+offset_top = 43.0
+offset_right = 1122.0
+offset_bottom = 574.0
+color = Color(0.40146014, 0.40146014, 0.40146014, 1)
+
+[node name="Garagegray" type="ColorRect" parent="." unique_id=1574903407]
+offset_left = 23.0
+offset_top = 160.0
+offset_right = 316.0
+offset_bottom = 543.0
+color = Color(0.40146014, 0.40146014, 0.40146014, 1)
+
+[node name="leaderboardtitle" type="Label" parent="." unique_id=1518824861]
+offset_left = 913.0
+offset_top = 65.0
+offset_right = 1029.0
+offset_bottom = 97.0
+text = "Leaderboard"
+
+[node name="leaderboard" type="Label" parent="." unique_id=421959411]
+offset_left = 832.0
+offset_top = 97.0
+offset_right = 1112.0
+offset_bottom = 562.0
+text = "position, playername, playerrank"
+
+[node name="Label" type="Label" parent="." unique_id=2109892757]
+offset_left = 92.0
+offset_top = 306.0
+offset_right = 253.0
+offset_bottom = 329.0
+text = "Garage Coming Soon"
+
+[node name="Queuetimerandcurnumplayerin" type="Label" parent="." unique_id=1638563408]
+offset_left = 385.0
+offset_top = 24.0
+offset_right = 708.0
+offset_bottom = 47.0
+text = "QueueTimer : x/9 players ready to rumble"

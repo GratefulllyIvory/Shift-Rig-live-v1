@@ -1,0 +1,16 @@
+[gd_resource type="StandardMaterial3D" format=3]
+
+[ext_resource type="Texture2D" path="res://maps/nitro/textures/concrete_alb.png" id="1_36c2g"]
+[ext_resource type="Texture2D" path="res://maps/nitro/textures/terrain_nrm.png" id="2_wjgba"]
+
+[resource]
+resource_name = "M_NitroConcrete"
+cull_mode = 2
+albedo_texture = ExtResource("1_36c2g")
+roughness = 0.9
+normal_enabled = true
+normal_scale = 0.45
+normal_texture = ExtResource("2_wjgba")
+uv1_scale = Vector3(0.2, 0.2, 0.2)
+uv1_triplanar = true
+uv1_world_triplanar = true

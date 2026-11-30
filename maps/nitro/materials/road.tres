@@ -1,0 +1,14 @@
+[gd_resource type="StandardMaterial3D" format=3]
+
+[ext_resource type="Texture2D" path="res://maps/nitro/textures/asphalt_alb.png" id="1_tu4bj"]
+[ext_resource type="Texture2D" path="res://maps/nitro/textures/terrain_nrm.png" id="2_ykqel"]
+
+[resource]
+resource_name = "M_NitroRoad"
+cull_mode = 2
+albedo_texture = ExtResource("1_tu4bj")
+roughness = 0.94
+normal_enabled = true
+normal_scale = 0.45
+normal_texture = ExtResource("2_ykqel")
+uv1_scale = Vector3(0.1, 0.1, 0.1)

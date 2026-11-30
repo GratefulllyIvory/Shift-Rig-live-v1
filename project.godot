@@ -1,0 +1,45 @@
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
+config_version=5
+
+[application]
+
+config/name="ShiftRig"
+run/main_scene="uid://y8a4yvcwym4p"
+config/features=PackedStringArray("4.6", "Forward Plus")
+config/icon="res://icon.svg"
+
+[audio]
+
+buses/default_bus_layout="uid://ti3k3dhp336x"
+
+[autoload]
+
+Network="*res://network/network.gd"
+Account="*res://Scripts/account_store.gd"
+Match="*res://Scripts/match_session.gd"
+Music="*res://music.tscn"
+
+[display]
+
+window/size/viewport_width=1920
+window/size/viewport_height=1080
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/editable_primitive/plugin.cfg", "res://addons/terrain_3d/plugin.cfg")
+
+[physics]
+
+3d/physics_engine="Jolt Physics"
+
+[rendering]
+
+rendering_device/d3d12/max_resource_descriptors=524288
+rendering_device/driver.windows="d3d12"

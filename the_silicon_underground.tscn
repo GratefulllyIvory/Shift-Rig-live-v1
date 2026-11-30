@@ -1,0 +1,156 @@
+[gd_scene format=3 uid="uid://bgosr7rnsni5r"]
+
+[ext_resource type="Material" uid="uid://6essipfrhrxc" path="res://maps/shaders/black_water_material.tres" id="1_black"]
+[ext_resource type="Environment" uid="uid://c1caw32613ge3" path="res://maps/skies/silicon_sky.tres" id="2_sky"]
+[ext_resource type="Script" uid="uid://cb0jef3esy4kj" path="res://Scripts/sky_drift.gd" id="3_drift"]
+[ext_resource type="Script" uid="uid://b3jfcj35xpo07" path="res://Scripts/silicon_arena.gd" id="4_arena"]
+[ext_resource type="Shader" uid="uid://rkmnha3bt7s1" path="res://maps/shaders/terrain_silicon.gdshader" id="5_neon"]
+[sub_resource type="Terrain3DMaterial" id="Terrain3DMaterial_8ahfp"]
+_shader_parameters = {
+&"bias_distance": null,
+&"blend_sharpness": null,
+&"depth_blur": null,
+&"distant_normal_scale": null,
+&"emission_scale": null,
+&"flat_terrain_normals": null,
+&"flow_direction": null,
+&"flow_speed": null,
+&"general_uniforms": null,
+&"ground_level": null,
+&"lava": null,
+&"mipmap_bias": null,
+&"mipmaps": null,
+&"private": null,
+&"region_blend": null
+}
+shader_override_enabled = true
+shader_override = ExtResource("5_neon")
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_a8tdo"]
+transparency = 4
+cull_mode = 2
+vertex_color_use_as_albedo = true
+backlight_enabled = true
+backlight = Color(0.5, 0.5, 0.5, 1)
+distance_fade_mode = 1
+distance_fade_min_distance = 128.0
+distance_fade_max_distance = 96.0
+metadata/terrain3d_generated_material = true
+
+[sub_resource type="Terrain3DMeshAsset" id="Terrain3DMeshAsset_ti0r5"]
+generated_type = 1
+height_offset = 0.5
+density = 10.0
+material_override = SubResource("StandardMaterial3D_a8tdo")
+last_lod = 0
+last_shadow_lod = 0
+lod0_range = 128.0
+
+[sub_resource type="Image" id="Image_5khb4"]
+data = {
+"data": PackedByteArray(0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255),
+"format": "RGBA8",
+"height": 4,
+"mipmaps": false,
+"width": 4
+}
+
+[sub_resource type="ImageTexture" id="ImageTexture_ryykp"]
+image = SubResource("Image_5khb4")
+
+[sub_resource type="Image" id="Image_61s81"]
+data = {
+"data": PackedByteArray(128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255),
+"format": "RGBA8",
+"height": 4,
+"mipmaps": false,
+"width": 4
+}
+
+[sub_resource type="ImageTexture" id="ImageTexture_5khb4"]
+image = SubResource("Image_61s81")
+
+[sub_resource type="Terrain3DTextureAsset" id="Terrain3DTextureAsset_61s81"]
+name = "Black"
+albedo_color = Color(0, 0, 0, 1)
+albedo_texture = SubResource("ImageTexture_ryykp")
+normal_texture = SubResource("ImageTexture_5khb4")
+
+[sub_resource type="Image" id="Image_ky2dp"]
+data = {
+"data": PackedByteArray(40, 220, 255, 255, 40, 220, 255, 255, 40, 220, 255, 255, 40, 220, 255, 255, 40, 220, 255, 255, 40, 220, 255, 255, 40, 220, 255, 255, 40, 220, 255, 255, 40, 220, 255, 255, 40, 220, 255, 255, 40, 220, 255, 255, 40, 220, 255, 255, 40, 220, 255, 255, 40, 220, 255, 255, 40, 220, 255, 255, 40, 220, 255, 255),
+"format": "RGBA8",
+"height": 4,
+"mipmaps": false,
+"width": 4
+}
+
+[sub_resource type="ImageTexture" id="ImageTexture_neon"]
+image = SubResource("Image_ky2dp")
+
+[sub_resource type="Terrain3DTextureAsset" id="Terrain3DTextureAsset_neon"]
+name = "Neon"
+id = 1
+albedo_color = Color(0.16, 0.86, 1, 1)
+albedo_texture = SubResource("ImageTexture_neon")
+normal_texture = SubResource("ImageTexture_5khb4")
+
+[sub_resource type="Terrain3DAssets" id="Terrain3DAssets_ky2dp"]
+mesh_list = Array[Terrain3DMeshAsset]([SubResource("Terrain3DMeshAsset_ti0r5")])
+texture_list = Array[Terrain3DTextureAsset]([SubResource("Terrain3DTextureAsset_61s81"), SubResource("Terrain3DTextureAsset_neon")])
+
+[node name="The Silicon Underground" type="Node3D" unique_id=959972986]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1842039613]
+environment = ExtResource("2_sky")
+script = ExtResource("3_drift")
+yaw_speed = 0.01
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="." unique_id=1842039615]
+transform = Transform3D(-0.8660254, -0.43301278, 0.25, 0, 0.49999997, 0.86602545, -0.50000006, 0.75, -0.43301266, 0, 0, 0)
+light_color = Color(0.5, 0.58, 0.9, 1)
+light_energy = 0.2
+shadow_enabled = true
+
+[node name="Terrain3D" type="Terrain3D" parent="." unique_id=255922523]
+data_directory = "res://terrain_silicon"
+material = SubResource("Terrain3DMaterial_8ahfp")
+assets = SubResource("Terrain3DAssets_ky2dp")
+displacement_sharpness = 0.5
+ocean_enabled = true
+ocean_material = ExtResource("1_black")
+top_level = true
+metadata/_edit_lock_ = true
+
+[node name="SiliconArena" type="Node3D" parent="." unique_id=1111185447]
+script = ExtResource("4_arena")
+
+[node name="SpawnPoint1" type="Marker3D" parent="." unique_id=612755768]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 25.96, 14.6, 10.49)
+
+[node name="SpawnPoint2" type="Marker3D" parent="." unique_id=553915900]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 18.74, 14.6, 20.81)
+
+[node name="SpawnPoint3" type="Marker3D" parent="." unique_id=1268606449]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 9.58, 14.6, 26.31)
+
+[node name="SpawnPoint4" type="Marker3D" parent="." unique_id=996798879]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.58, 14.6, 26.31)
+
+[node name="SpawnPoint5" type="Marker3D" parent="." unique_id=1196584033]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -25.96, 14.6, 10.49)
+
+[node name="SpawnPoint6" type="Marker3D" parent="." unique_id=138947522]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -25.96, 14.6, -10.49)
+
+[node name="SpawnPoint7" type="Marker3D" parent="." unique_id=136908036]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10.49, 14.6, -25.96)
+
+[node name="SpawnPoint8" type="Marker3D" parent="." unique_id=915540810]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 10.49, 14.6, -25.96)
+
+[node name="SpawnPoint9" type="Marker3D" parent="." unique_id=874279429]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 25.96, 14.6, -10.49)
+
+[node name="TestDrive" type="Marker3D" parent="." unique_id=108970685]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -18.01825, 14.392435, -106.326035)

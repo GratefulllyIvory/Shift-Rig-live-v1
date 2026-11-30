@@ -1,0 +1,15 @@
+[gd_scene format=3 uid="uid://y8a4yvcwym4p"]
+
+[ext_resource type="Script" uid="uid://dqa530l0hnn04" path="res://Scripts/main.gd" id="1_ig7tw"]
+
+[node name="Main" type="Node2D" unique_id=290233021]
+script = ExtResource("1_ig7tw")
+
+[node name="Start" type="Button" parent="." unique_id=661852447]
+offset_left = 785.0
+offset_top = 471.0
+offset_right = 1053.0
+offset_bottom = 548.0
+text = "Start Your Engine!"
+
+[connection signal="pressed" from="Start" to="." method="_on_start_pressed"]

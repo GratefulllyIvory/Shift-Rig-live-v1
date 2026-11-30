@@ -1,0 +1,20 @@
+[gd_resource type="Environment" format=3 uid="uid://b6eand1fikt5w"]
+
+[ext_resource type="Texture2D" uid="uid://h78geic1tg0x" path="res://maps/skies/caldera_sunny.hdr" id="1_pan"]
+
+[sub_resource type="PanoramaSkyMaterial" id="PanoramaSkyMaterial_cal"]
+panorama = ExtResource("1_pan")
+
+[sub_resource type="Sky" id="Sky_cal"]
+sky_material = SubResource("PanoramaSkyMaterial_cal")
+
+[resource]
+background_mode = 2
+sky = SubResource("Sky_cal")
+sky_rotation = Vector3(0, -2.91495, 0)
+ambient_light_source = 3
+ambient_light_energy = 0.75
+reflected_light_source = 2
+tonemap_mode = 3
+glow_enabled = true
+glow_bloom = 0.05

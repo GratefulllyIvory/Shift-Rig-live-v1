@@ -1,0 +1,42 @@
+[gd_resource type="ShaderMaterial" format=3 uid="uid://brvp41el5kecf"]
+
+[ext_resource type="Shader" uid="uid://bv01fgmct56pp" path="res://maps/shaders/black_water_shader.gdshader" id="1_srrlk"]
+
+[resource]
+render_priority = 0
+shader = ExtResource("1_srrlk")
+shader_parameter/sea_level = 5.0
+shader_parameter/water_color = Color(0.003, 0.004, 0.005, 1)
+shader_parameter/silver_color = Color(0.82, 0.84, 0.88, 1)
+shader_parameter/sparkle_color = Color(0.55, 0.58, 0.62, 1)
+shader_parameter/sparkle_amount = 0.35
+shader_parameter/visible_depth = 36.0
+shader_parameter/depth_curve = 0.65
+shader_parameter/shore_blend = 1.0
+shader_parameter/refraction_strength = 0.006
+shader_parameter/time_scale = 0.7
+shader_parameter/height_scale = 0.55
+shader_parameter/ocean_scale = 2.0
+shader_parameter/fresnel_scale = 0.42
+shader_parameter/fresnel_power = 5.0
+shader_parameter/specular = 0.22
+shader_parameter/foam_enabled = true
+shader_parameter/foam_height = 1.35
+shader_parameter/foam_top_intensity = 2.0
+shader_parameter/foam_distance = 3072.0
+shader_parameter/foam_shore_enabled = true
+shader_parameter/foam_shore_intensity = 1.3
+shader_parameter/foam_noise_scale = 1.5
+shader_parameter/light_scattering_enabled = true
+shader_parameter/height_scattering = 3.0
+shader_parameter/height_threshold = 0.1
+shader_parameter/height_angle_threshold = 0.21
+shader_parameter/fersnel_scattering = 20.0
+shader_parameter/direct_scattering = 10.0
+shader_parameter/_mesh_size = 32.0
+shader_parameter/_subdiv = 1.0
+shader_parameter/_vertex_spacing = 4.0
+shader_parameter/_vertex_density = 0.25
+shader_parameter/_target_pos = Vector3(0, 0, 0)
+shader_parameter/_light_direction = Vector3(0, 1, 0)
+shader_parameter/_light_color = Color(1, 1, 1, 1)

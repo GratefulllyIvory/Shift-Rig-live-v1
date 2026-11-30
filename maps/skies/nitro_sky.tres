@@ -1,0 +1,23 @@
+[gd_resource type="Environment" format=3 uid="uid://bew2wi23r21gy"]
+
+[ext_resource type="Texture2D" uid="uid://b2tug1u6dr4dy" path="res://maps/skies/nitro_overcast.hdr" id="1_pan"]
+
+[sub_resource type="PanoramaSkyMaterial" id="PanoramaSkyMaterial_over"]
+panorama = ExtResource("1_pan")
+energy_multiplier = 0.7
+
+[sub_resource type="Sky" id="Sky_over"]
+sky_material = SubResource("PanoramaSkyMaterial_over")
+
+[resource]
+background_mode = 2
+background_energy_multiplier = 0.75
+sky = SubResource("Sky_over")
+ambient_light_source = 3
+ambient_light_energy = 0.55
+reflected_light_source = 2
+tonemap_mode = 3
+tonemap_exposure = 0.9
+glow_enabled = true
+glow_intensity = 0.12
+glow_bloom = 0.02

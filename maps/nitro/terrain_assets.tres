@@ -1,0 +1,53 @@
+[gd_resource type="Terrain3DAssets" format=3 uid="uid://dlqtli6cugqx3"]
+
+[ext_resource type="Texture2D" uid="uid://r3dln5jv8qqx" path="res://maps/nitro/textures/asphalt_alb.png" id="1_nls1v"]
+[ext_resource type="Texture2D" uid="uid://cdrj67hecji62" path="res://maps/nitro/textures/terrain_nrm.png" id="2_r0g5x"]
+[ext_resource type="Texture2D" uid="uid://bajhoktaasau8" path="res://maps/nitro/textures/grass_alb.png" id="3_3rkmg"]
+[ext_resource type="Texture2D" uid="uid://jbo81qxeou3u" path="res://maps/nitro/textures/concrete_alb.png" id="4_a3dak"]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_nls1v"]
+transparency = 4
+cull_mode = 2
+vertex_color_use_as_albedo = true
+backlight_enabled = true
+backlight = Color(0.5, 0.5, 0.5, 1)
+distance_fade_mode = 1
+distance_fade_min_distance = 128.0
+distance_fade_max_distance = 96.0
+metadata/terrain3d_generated_material = true
+
+[sub_resource type="Terrain3DMeshAsset" id="Terrain3DMeshAsset_r0g5x"]
+generated_type = 1
+height_offset = 0.5
+density = 10.0
+material_override = SubResource("StandardMaterial3D_nls1v")
+last_lod = 0
+last_shadow_lod = 0
+lod0_range = 128.0
+
+[sub_resource type="Terrain3DTextureAsset" id="Terrain3DTextureAsset_kk1sh"]
+name = "Asphalt"
+albedo_texture = ExtResource("1_nls1v")
+normal_texture = ExtResource("2_r0g5x")
+normal_depth = 0.28
+uv_scale = 0.22
+
+[sub_resource type="Terrain3DTextureAsset" id="Terrain3DTextureAsset_utn2r"]
+name = "Grass"
+id = 1
+albedo_texture = ExtResource("3_3rkmg")
+normal_texture = ExtResource("2_r0g5x")
+normal_depth = 0.55
+uv_scale = 0.12
+
+[sub_resource type="Terrain3DTextureAsset" id="Terrain3DTextureAsset_d7wgb"]
+name = "Concrete"
+id = 2
+albedo_texture = ExtResource("4_a3dak")
+normal_texture = ExtResource("2_r0g5x")
+normal_depth = 0.22
+uv_scale = 0.18
+
+[resource]
+mesh_list = Array[Terrain3DMeshAsset]([SubResource("Terrain3DMeshAsset_r0g5x")])
+texture_list = Array[Terrain3DTextureAsset]([SubResource("Terrain3DTextureAsset_kk1sh"), SubResource("Terrain3DTextureAsset_utn2r"), SubResource("Terrain3DTextureAsset_d7wgb")])
