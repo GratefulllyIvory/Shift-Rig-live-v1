@@ -29,6 +29,9 @@ var _dragon_yaw := 0.0
 var _metal: ShaderMaterial
 var _rune_card: ShaderMaterial
 var _rune_plane: PlaneMesh
+var _split_rune_cards := false
+var _web_wells := PackedVector4Array()
+var _web_well_colors := PackedVector3Array()
 var _slab: ShaderMaterial
 var _hex: ShaderMaterial
 var _silver: ShaderMaterial
@@ -189,6 +192,8 @@ func _make_materials() -> void:
 	_rune_card = ShaderMaterial.new()
 	_rune_card.shader = load("res://maps/shaders/silicon_rune_card.gdshader")
 	_rune_card.set_shader_parameter("cover", 0.78)
+	var method := RenderingServer.get_current_rendering_method()
+	_split_rune_cards = OS.has_feature("web") or method == "gl_compatibility"
 	_rune_plane = PlaneMesh.new()
 	_rune_plane.orientation = PlaneMesh.FACE_Y
 	_rune_plane.size = Vector2(CUBE * 0.78, CUBE * 0.78)
@@ -285,7 +290,10 @@ func _near_side_glass(x: float, z: float, margin: float) -> bool:
 
 # Above the water, under the glass. Crystals sit around the lamp and do not cast.
 func _stage_glow() -> void:
+	_web_wells = PackedVector4Array()
+	_web_well_colors = PackedVector3Array()
 	_light_well(Vector3(0.0, 2.6, 0.0), Color(0.2, 1.0, 0.45), "Stage")
+	_remember_well(Vector3(0.0, 2.6, 0.0), Color(0.2, 1.0, 0.45), 30.0)
 	var cuts: Array[Vector3] = [
 		Vector3(-6.0, 2.6, 114.0),
 		Vector3(114.0, 2.6, -6.0),
@@ -300,6 +308,37 @@ func _stage_glow() -> void:
 	]
 	for index in cuts.size():
 		_light_well(cuts[index], neon[index], "Cut%d" % index)
+		_remember_well(cuts[index], neon[index], 22.0)
+	call_deferred("_paint_web_wells")
+
+
+func _remember_well(origin: Vector3, color: Color, radius: float) -> void:
+	_web_wells.append(Vector4(origin.x, origin.y, origin.z, radius))
+	_web_well_colors.append(Vector3(color.r, color.g, color.b))
+
+
+# The ocean mesh can only take a handful of lights in Compatibility, and that
+# renderer has no HDR bloom. The glass wells stay dark there unless the water
+# and the columns carry the color themselves.
+func _paint_web_wells() -> void:
+	if not _split_rune_cards or _web_wells.size() != 5:
+		return
+	var map := get_parent()
+	if map == null:
+		return
+	var terrain := map.get_node_or_null("Terrain3D")
+	if terrain == null:
+		return
+	var source = terrain.get("ocean_material")
+	if not source is ShaderMaterial:
+		return
+	var mat := (source as ShaderMaterial).duplicate() as ShaderMaterial
+	if mat == null:
+		return
+	mat.set_shader_parameter("well_data", _web_wells)
+	mat.set_shader_parameter("well_color", _web_well_colors)
+	mat.set_shader_parameter("well_glow", 1.45)
+	terrain.set("ocean_material", mat)
 
 
 func _light_well(origin: Vector3, color: Color, label: String) -> void:
@@ -360,10 +399,12 @@ func _stage_crystal(origin: Vector3, color: Color, label: String) -> void:
 	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mat.albedo_color = Color(color.r, color.g, color.b, 0.22)
+	var crystal_alpha := 0.42 if _split_rune_cards else 0.22
+	var crystal_energy := 12.0 if _split_rune_cards else 6.0
+	mat.albedo_color = Color(color.r, color.g, color.b, crystal_alpha)
 	mat.emission_enabled = true
 	mat.emission = color
-	mat.emission_energy_multiplier = 6.0
+	mat.emission_energy_multiplier = crystal_energy
 	mat.roughness = 0.02
 	mat.metallic = 0.12
 	for index in 3:
@@ -382,6 +423,8 @@ func _stage_shafts(origin: Vector3, color: Color, label: String) -> void:
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://maps/shaders/silicon_shaft.gdshader")
 	mat.set_shader_parameter("beam_color", color)
+	if _split_rune_cards:
+		mat.set_shader_parameter("gain", 1.85)
 	for index in 5:
 		var ang := float(index) * TAU / 5.0
 		var beam := MeshInstance3D.new()
@@ -1348,11 +1391,18 @@ func _rune_card_on(box: EditableBox, span: float, origin: Vector3) -> void:
 	card.name = "RuneCard"
 	card.mesh = _rune_plane
 	card.position = Vector3(0.0, span * 0.5 + 0.04, 0.0)
-	card.material_override = _rune_card
 	card.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if _split_rune_cards:
+		var mat := _rune_card.duplicate() as ShaderMaterial
+		mat.set_shader_parameter("card_center", origin)
+		mat.set_shader_parameter("card_on", 1.0)
+		card.material_override = mat
+	else:
+		card.material_override = _rune_card
 	box.add_child(card)
-	card.set_instance_shader_parameter("block_center", origin)
-	card.set_instance_shader_parameter("forced", 1.0)
+	if not _split_rune_cards:
+		card.set_instance_shader_parameter("block_center", origin)
+		card.set_instance_shader_parameter("forced", 1.0)
 
 
 func _sphere(parent: Node3D, pos: Vector3, span: float, mat: Material, label: String) -> EditableSphere:

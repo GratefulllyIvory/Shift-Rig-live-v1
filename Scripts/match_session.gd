@@ -1,12 +1,13 @@
 extends Node
 
-## Local queue and round. Editor Play keeps Network inactive, so a normal
-## queue fills bots here and loads one of the three maps without starting
-## the dedicated server.
+## Local queue and round. Editor Play and a web export keep Network inactive,
+## so a normal queue fills bots here and loads one of the three maps without
+## starting the dedicated server.
 
 const NORMAL_FILL_SECONDS := 120.0
 const PLAN_SECONDS := 120.0
-const HUNT_SECONDS := 480.0
+const HUNT_SECONDS := 300.0
+const HUNTER_GUARD := 3.0
 const COUNT_SECONDS := 5.0
 # Editor viewport on The Caldera of Chicken Little, aimed at the hieroglyph.
 const _GLYPH_FOCUS := Vector3(170.99893, 175.55089, 199.60808)
@@ -56,9 +57,9 @@ const PHASE_TALLY := 6
 
 const ROLE: PackedStringArray = ["Hunter", "Hider", "Ghost"]
 const OBJECTIVE: PackedStringArray = [
-	"Find and defeat all the Hiders During the Hunt!\nTip* During planning you'll be stuck until The Hunt Begins.\nCustomize your Stat distributions, and Use the Build tools to intimidate or deceive your opponents!",
+	"Find and defeat all the Hiders During the Hunt!\nTip* During planning you can turn in place, and you'll stay parked until The Hunt Begins. You'll start the hunt with 3 seconds of invincibility.\nCustomize your Stat distributions, and Use the Build tools to intimidate or deceive your opponents!",
 	"Survive till the end of the Hunt!\nTip* Plant to blend in, then Whistle while a hunter is in range.",
-	"Survive and Defeat all the Hunters during the Hunt.\nTip* Blend into your environment with the Build Tools and strike the Hunters when they go for the kill on the Hiders!",
+	"Survive and Defeat all the Hunters during the Hunt.\nTip* Blend into your environment with the Build Tools and strike the Hunters when they go for the kill on the Hiders!\nHunters are extra dangerous for 3 seconds at the start of the hunt.",
 ]
 const TEAM_TITLE: PackedStringArray = ["Hunters", "Hiders", "Ghosts"]
 const BOT_NAMES: PackedStringArray = ["Axle", "Sprocket", "Lugnut", "Cam", "Piston", "Rivet", "Tappet", "Gasket"]
@@ -94,6 +95,41 @@ var _queued := false
 var _queue_mode := ""
 var _queue_time := 0.0
 var _queue_players := 0
+var _queue_id := ""
+var _queue_self := ""
+var _queue_leader := ""
+var _queue_opened := 0.0
+var _queue_poll := 0.0
+var _lobby_publish := 0.0
+var _guest_queue_name := ""
+var _party_plan: Array = []
+var _party_go := false
+var _pose_send := 0.0
+var _party_watch := 0.0
+var _paint_sent: Dictionary = {}
+var _body_sent: Dictionary = {}
+var _puppet_follow := false
+var _paint_resend := 0
+var _paint_force := false
+var _paint_bot_cursor := 0
+var _pending_paints: Array = []
+var _pending_paint_keep: Array = []
+var _pending_shell: Array = []
+var _pending_shell_keep: Array = []
+var _match_round := ""
+var _boot_at := 0.0
+var _seen_hits: Dictionary = {}
+var _seen_loads: Dictionary = {}
+var _clock_at := 0.0
+var _clock_heard := 0.0
+var _clock_send := 0.0
+var _load_send := 0.0
+var _hit_serial := 0
+var _beam_serial := 0
+var _seen_beams: Dictionary = {}
+var _applying_remote := false
+const QUEUE_PATH := "user://shift_rig_queues.json"
+const QUEUE_STALE := 20.0
 var _launch_when_ready := false
 var _round_mode := ""
 var _wait_map := false
@@ -104,15 +140,18 @@ var _room_map := ""
 # Custom lobby picks. They stay put when the queue is cancelled.
 var _lobby_map := ""
 var _lobby_team := 0
-var _lobby_bots := true
+var _lobby_bots := false
+var _room_bots := false
 var _planned_seats: Array[int] = []
 var _inflight: PackedStringArray = PackedStringArray()
+var _web_hold := 0
 var _packed_cache: Dictionary = {}
 var _preload_failed: Dictionary = {}
 var _peer_loads: Dictionary = {}
 
 var _phase := PHASE_NONE
 var _time_left := 0.0
+var _hunter_guard := 0.0
 var _winner_team := -1
 var _wp_done := false
 var _fighters: Array = []
@@ -161,7 +200,6 @@ var _chamber_drift := 0.0
 var _action_held := false
 var _spectate = null
 var _dead_cam_on := false
-var _skip_wait: Button
 
 var _hud: CanvasLayer
 var _clock: Label
@@ -169,6 +207,7 @@ var _objective: Label
 var _crosshair: Control
 var _role_tag: Label
 var _game_font: Font
+var _plain_font: Font
 var _subtitle: Label
 var _countdown: Label
 var _role_callout: Label
@@ -207,30 +246,28 @@ func start_queue(mode: String) -> void:
 	_queue_mode = mode
 	_queue_time = 0.0
 	_queue_players = 1
-	if mode == "lobby" and _lobby_map != "":
+	_queue_self = _queue_identity()
+	# A fresh queue rolls its own map. The last match must not stick on Silicon.
+	_room_map = ""
+	if _follow_party_leader():
+		return
+	if mode == "lobby":
+		# The match that just ended keeps its queue leader. A new lobby has to
+		# be this player's own room, or the invite has nowhere to land.
+		_queue_leader = _queue_self
+		_queue_id = ""
+		if _lobby_map == "":
+			_lobby_map = MAP_PATHS[0]
 		_room_map = _lobby_map
-	_claim_room_map()
-	_request_preload(_room_map)
+		_claim_room_map()
+		_publish_lobby_room()
+		_request_preload(_room_map)
+		return
+	_enter_shared_queue()
+	# The custom lobby popup sits under this box. Preload in the background
+	# until its own Start Match asks for the loading box.
 	if not _packed_cache.has(_room_map):
 		show_loading()
-
-
-func debug_start_now() -> void:
-	if _phase != PHASE_NONE or _wait_map:
-		return
-	# Dev shortcut. A custom lobby is left behind so this cannot launch over it.
-	if _queued:
-		cancel_queue()
-	_queued = true
-	_queue_mode = "normal"
-	_queue_players = 1
-	_queue_time = NORMAL_FILL_SECONDS
-	_launch_when_ready = true
-	_room_map = MAP_PATHS[1]
-	_peer_loads["local"] = _packed_cache.has(_room_map)
-	_request_preload(_room_map)
-	show_loading()
-	_launch()
 
 
 # The custom lobby waits on this. It does not count the two-minute fill.
@@ -244,36 +281,40 @@ func start_lobby_match() -> void:
 	if _queue_mode != "lobby":
 		return
 	_room_map = _lobby_map
-	_planned_seats = _plan_lobby_seats()
+	_planned_seats.clear()
+	if _i_am_queue_leader():
+		_publish_lobby_room()
 	var ready: bool = _packed_cache.has(_room_map) or _preload_failed.has(_room_map)
 	_peer_loads["local"] = ready
-	_request_preload(_room_map)
 	_launch_when_ready = true
+	_request_preload(_room_map)
 	show_loading()
 	_launch()
 
 
-func debug_skip_wait() -> void:
-	if _phase != PHASE_INTRO and _phase != PHASE_PLAN and _phase != PHASE_TO_HUNT:
-		return
-	_lock_everyone()
-	_restore_play_clipmap()
-	if _intro_cam and is_instance_valid(_intro_cam):
-		_intro_cam.current = false
-		_intro_cam.queue_free()
-	_intro_cam = null
-	var local = _local()
-	if local and local.cart and is_instance_valid(local.cart) and local.cart.has_method("wake_drive_camera"):
-		local.cart.call("wake_drive_camera")
-	_phase = PHASE_HUNT
-	_time_left = HUNT_SECONDS
-	_set_drive_locked(false)
-
-
 func cancel_queue() -> void:
+	var mode := _queue_mode
+	var was_leader := _i_am_queue_leader()
+	if was_leader and _queue_id != "" and (mode == "normal" or mode == "ranked"):
+		var next := _hand_off_queue()
+		if Account.has_method("i_lead_party") and bool(Account.i_lead_party()) and Account.has_method("hand_party_to"):
+			Account.hand_party_to(next)
+	elif was_leader and _queue_id != "":
+		_store_rooms(_fresh_rooms(_read_queue_rooms()), _queue_id, "*", true)
+		_queue_id = ""
+		if mode == "lobby" and Account.has_method("release_party"):
+			Account.release_party()
+	else:
+		if _queue_id != "" and Account.has_method("release_party") and not _i_am_queue_leader():
+			Account.release_party()
+		_leave_shared_queue()
 	_queued = false
 	_queue_mode = ""
 	_queue_time = 0.0
+	_queue_opened = 0.0
+	_queue_leader = ""
+	_party_plan = []
+	_party_go = false
 	_queue_players = 0
 	_launch_when_ready = false
 	_room_map = ""
@@ -289,6 +330,983 @@ func cancel_queue() -> void:
 
 func room_map() -> String:
 	return _room_map
+
+
+func _queue_identity() -> String:
+	if Account.has_profile():
+		return Account.profile_name
+	if _guest_queue_name == "":
+		_guest_queue_name = "Guest %d" % (randi() % 9000 + 1000)
+	return _guest_queue_name
+
+
+# A party member waits for the leader's room instead of opening a second match.
+func _follow_party_leader() -> bool:
+	if Account.has_method("in_party") and not bool(Account.in_party()):
+		return false
+	if not Account.has_method("party_leader_name"):
+		return false
+	var lead := str(Account.party_leader_name())
+	if lead == "" or _queue_name_key(lead) == _queue_name_key(_queue_self):
+		return false
+	if _join_open_leader_room(lead):
+		if _queue_mode != "lobby" and not _packed_cache.has(_room_map):
+			show_loading()
+		return true
+	_queued = false
+	_queue_mode = ""
+	_notice = "%s leads the party and starts the match." % lead
+	return true
+
+
+func _join_open_leader_room(lead: String) -> bool:
+	var rooms := _fresh_rooms(_read_queue_rooms())
+	var open_room: Dictionary = {}
+	var started_room: Dictionary = {}
+	for room in rooms:
+		if typeof(room) != TYPE_DICTIONARY:
+			continue
+		if _queue_name_key(str(room.get("leader", ""))) != _queue_name_key(lead):
+			continue
+		var started := bool(room.get("closed", false)) or bool(room.get("go", false))
+		if not started and open_room.is_empty():
+			open_room = room
+		elif started and started_room.is_empty():
+			started_room = room
+	# A new lobby is open. The match that just started is only the fallback,
+	# so accepting an invite does not climb back into the finished room.
+	var picked: Dictionary = open_room if not open_room.is_empty() else started_room
+	if picked.is_empty():
+		return false
+	_queue_mode = str(picked.get("mode", _queue_mode))
+	_queue_id = str(picked.get("id", ""))
+	_queue_leader = str(picked.get("leader", lead))
+	_queue_opened = float(picked.get("opened", float(Time.get_unix_time_from_system())))
+	var map := str(picked.get("map", ""))
+	if map != "":
+		_room_map = map
+	# The web map read waits for this flag, so it has to be set before the plan is adopted.
+	if bool(picked.get("go", false)):
+		_party_go = true
+		_launch_when_ready = true
+	_adopt_plan(picked)
+	_queue_players = maxi(_name_count(picked.get("names", [])), 1)
+	_claim_room_map()
+	_request_preload(_room_map)
+	return true
+
+
+func _opening_names() -> Array:
+	var names: Array = []
+	if Account.has_method("i_lead_party") and bool(Account.i_lead_party()):
+		var roster = Account.party_roster()
+		if roster is Array:
+			for raw in roster:
+				var who := str(raw)
+				if who != "" and not _queue_has_name(names, who):
+					names.append(who)
+	if not _queue_has_name(names, _queue_self):
+		names.push_front(_queue_self)
+	return names
+
+
+# Join the fullest open room of this mode. A new room is only opened when none is waiting.
+func _enter_shared_queue() -> void:
+	var rooms := _fresh_rooms(_read_queue_rooms())
+	var picked := _fullest_room(rooms, _queue_mode)
+	var now := float(Time.get_unix_time_from_system())
+	if picked.is_empty():
+		_queue_id = "%d-%d" % [Time.get_ticks_msec(), randi() % 10000]
+		_queue_opened = now
+		_queue_leader = _queue_self
+		var names := _opening_names()
+		picked = {
+			"id": _queue_id,
+			"mode": _queue_mode,
+			"names": names,
+			"map": "",
+			"opened": now,
+			"touch": now,
+			"closed": false,
+			"leader": _queue_self,
+			"go": false,
+		}
+		_stamp_party_plan(picked)
+		rooms.append(picked)
+	else:
+		_queue_id = str(picked.get("id", ""))
+		_queue_leader = str(picked.get("leader", ""))
+		if _queue_leader == "":
+			_queue_leader = _queue_self
+			picked["leader"] = _queue_self
+		_queue_opened = float(picked.get("opened", now))
+		var names: Array = []
+		var raw_names = picked.get("names", [])
+		if raw_names is Array:
+			names = raw_names
+		if not _queue_has_name(names, _queue_self):
+			names.append(_queue_self)
+		picked["names"] = names
+		picked["touch"] = now
+		if _i_am_queue_leader():
+			_stamp_party_plan(picked)
+		_replace_room(rooms, picked)
+	# The leader rolls when they press queue. A leftover room must not keep Silicon.
+	# Someone joining a room that already has a leader keeps that roll.
+	if _i_am_queue_leader():
+		_room_map = ""
+		_claim_room_map()
+		picked["map"] = _room_map
+	else:
+		var map := str(picked.get("map", ""))
+		if _map_is_known(map):
+			_room_map = map
+		else:
+			_room_map = ""
+			_claim_room_map()
+	_mark_returned(picked, _queue_self)
+	_adopt_plan(picked)
+	if not picked.is_empty() and not _i_am_queue_leader():
+		picked.erase("plan")
+		picked.erase("rolls")
+		picked.erase("bots")
+		picked.erase("map")
+	_queue_players = maxi(_name_count(picked.get("names", [])), 1)
+	_store_rooms(rooms, "", "", true)
+	_claim_room_map()
+	_request_preload(_room_map)
+
+
+# The custom lobby is a private room. Friends join it by the leader's name.
+func _publish_lobby_room() -> void:
+	if not _queued or _queue_mode != "lobby":
+		return
+	# No room yet means this player is opening the lobby. A leftover leader
+	# name from the last match must not throw the publish away.
+	if _queue_id == "" or _queue_leader == "":
+		_queue_leader = _queue_self
+	elif not _i_am_queue_leader():
+		return
+	if Account.has_method("refresh_party"):
+		Account.refresh_party()
+	var rooms := _fresh_rooms(_read_queue_rooms())
+	var now := float(Time.get_unix_time_from_system())
+	var mine: Dictionary = {}
+	if _queue_id != "":
+		mine = _room_by_id(rooms, _queue_id)
+	if mine.is_empty():
+		_queue_id = "%d-%d" % [Time.get_ticks_msec(), randi() % 10000]
+		_queue_opened = now
+		_queue_leader = _queue_self
+		if _room_map == "":
+			_room_map = _lobby_map if _lobby_map != "" else MAP_PATHS[0]
+		mine = {
+			"id": _queue_id,
+			"mode": "lobby",
+			"names": _opening_names(),
+			"map": _room_map,
+			"opened": now,
+			"touch": now,
+			"closed": false,
+			"leader": _queue_self,
+			"go": false,
+			"bots": _lobby_bots,
+		}
+	else:
+		var names: Array = []
+		var raw_names = mine.get("names", [])
+		if raw_names is Array:
+			names = raw_names.duplicate()
+		if not _queue_has_name(names, _queue_self):
+			names.push_front(_queue_self)
+		mine["names"] = names
+		mine["touch"] = now
+		mine["mode"] = "lobby"
+		mine["leader"] = _queue_self
+		mine["bots"] = _lobby_bots
+		if _room_map != "":
+			mine["map"] = _room_map
+	_stamp_party_plan(mine)
+	_adopt_plan(mine)
+	_replace_room(rooms, mine)
+	_queue_players = maxi(_name_count(mine.get("names", [])), 1)
+	_store_rooms(rooms, "", "", true)
+
+
+func _poll_shared_queue(delta: float) -> void:
+	_queue_poll -= delta
+	if _queue_poll > 0.0 or _queue_id == "":
+		return
+	_queue_poll = 1.0
+	var rooms := _fresh_rooms(_read_queue_rooms())
+	var mine := _room_by_id(rooms, _queue_id)
+	var fullest := _fullest_room(rooms, _queue_mode)
+	var old_id := _queue_id
+	# A custom lobby stays on the leader's room. It does not hop to a stranger's lobby.
+	# Two browsers can each open a room before either document arrives.
+	# The smaller, or the newer of two equal rooms, moves into the other.
+	if _queue_mode != "lobby" and not fullest.is_empty() and str(fullest.get("id", "")) != _queue_id:
+		var their_count := _name_count(fullest.get("names", []))
+		var our_count := 0 if mine.is_empty() else _name_count(mine.get("names", []))
+		var their_opened := float(fullest.get("opened", 0.0))
+		var our_opened := float(mine.get("opened", 0.0))
+		var theirs_first := their_count > our_count
+		if their_count == our_count and (their_opened < our_opened or (their_opened == our_opened and str(fullest.get("id", "")) < _queue_id)):
+			theirs_first = true
+		if theirs_first:
+			_queue_id = str(fullest.get("id", ""))
+			mine = fullest
+			_queue_opened = float(mine.get("opened", _queue_opened))
+			var map := str(mine.get("map", ""))
+			if map != "" and map != _room_map:
+				_room_map = map
+				_request_preload(_room_map)
+	if mine.is_empty():
+		if not _i_am_queue_leader():
+			_queued = false
+			_queue_id = ""
+			_queue_leader = ""
+			_party_go = false
+			_party_plan = []
+			_notice = "The party leader left the queue."
+			hide_loading()
+			return
+		var again := _fullest_room(rooms, _queue_mode)
+		if again.is_empty():
+			var opened_now := float(Time.get_unix_time_from_system())
+			_queue_id = "%d-%d" % [Time.get_ticks_msec(), randi() % 10000]
+			_queue_opened = opened_now
+			_queue_leader = _queue_self
+			if _room_map == "":
+				_claim_room_map()
+			var names := _opening_names()
+			mine = {
+				"id": _queue_id,
+				"mode": _queue_mode,
+				"names": names,
+				"map": _room_map,
+				"opened": opened_now,
+				"touch": opened_now,
+				"closed": false,
+				"leader": _queue_self,
+				"go": false,
+			}
+			_stamp_party_plan(mine)
+			rooms.append(mine)
+			_adopt_plan(mine)
+			_queue_players = maxi(_name_count(names), 1)
+			_store_rooms(rooms, "", "", true)
+			_request_preload(_room_map)
+			return
+		_queue_id = str(again.get("id", ""))
+		mine = again
+		_queue_opened = float(mine.get("opened", _queue_opened))
+		var again_map := str(mine.get("map", ""))
+		if again_map != "" and again_map != _room_map:
+			_room_map = again_map
+			_request_preload(_room_map)
+	if bool(mine.get("go", false)) or bool(mine.get("closed", false)):
+		# The web map read waits for this flag, so it has to be set before the plan is adopted.
+		_party_go = true
+		_launch_when_ready = true
+		_adopt_plan(mine)
+		_request_preload(_room_map)
+		return
+	var names: Array = []
+	var raw_names = mine.get("names", [])
+	if raw_names is Array:
+		names = raw_names
+	var grew := false
+	if not _queue_has_name(names, _queue_self):
+		names.append(_queue_self)
+		grew = true
+	if _i_am_queue_leader() and Account.has_method("refresh_party"):
+		Account.refresh_party()
+	if _i_am_queue_leader() and Account.has_method("party_roster"):
+		var roster = Account.party_roster()
+		if roster is Array:
+			for raw in roster:
+				if _name_is_left(mine, str(raw)):
+					continue
+				if not _queue_has_name(names, str(raw)):
+					names.append(str(raw))
+					grew = true
+	names = _drop_left(names, mine)
+	mine["names"] = names
+	mine["touch"] = float(Time.get_unix_time_from_system())
+	if _room_map != "" and (_i_am_queue_leader() or str(mine.get("map", "")) == ""):
+		if str(mine.get("map", "")) == "" or (_i_am_queue_leader() and not _map_is_known(str(mine.get("map", "")))):
+			mine["map"] = _room_map
+	if str(mine.get("leader", "")) != "":
+		_queue_leader = str(mine.get("leader", ""))
+	if _i_am_queue_leader():
+		_stamp_party_plan(mine)
+	_adopt_plan(mine)
+	# A member's copy of the plan, map, and bot switch must not overwrite the leader's.
+	if not _i_am_queue_leader():
+		mine.erase("plan")
+		mine.erase("rolls")
+		mine.erase("bots")
+		mine.erase("map")
+	_replace_room(rooms, mine)
+	_queue_players = maxi(_name_count(names), 1)
+	if old_id != _queue_id:
+		_store_rooms(rooms, old_id, _queue_self, true)
+	else:
+		_store_rooms(rooms, "", "", grew)
+
+
+func _leave_shared_queue() -> void:
+	if _queue_id == "":
+		return
+	_store_rooms(_fresh_rooms(_read_queue_rooms()), _queue_id, _queue_self, true)
+	_queue_id = ""
+
+
+func _close_shared_room() -> void:
+	if _queue_id == "":
+		return
+	var rooms := _fresh_rooms(_read_queue_rooms())
+	var mine := _room_by_id(rooms, _queue_id)
+	if not mine.is_empty():
+		if _i_am_queue_leader() or str(mine.get("leader", "")) == "":
+			_stamp_party_plan(mine)
+		mine["go"] = true
+		mine["closed"] = true
+		mine["touch"] = float(Time.get_unix_time_from_system())
+		_adopt_plan(mine)
+		_party_go = true
+		_replace_room(rooms, mine)
+		_store_rooms(rooms, "", "", true)
+	_queue_id = ""
+
+
+func _i_am_queue_leader() -> bool:
+	if _queue_leader == "":
+		return _queue_id != ""
+	return _queue_name_key(_queue_leader) == _queue_name_key(_queue_self)
+
+
+func _adopt_plan(room: Dictionary) -> void:
+	var raw = room.get("plan", [])
+	if raw is Array and not (raw as Array).is_empty():
+		_party_plan = raw
+	var lead := str(room.get("leader", ""))
+	if lead != "":
+		_queue_leader = lead
+	var map := str(room.get("map", ""))
+	if map != "" and not _map_is_known(map):
+		map = ""
+	if map != "" and map != _room_map:
+		_room_map = map
+		_peer_loads["local"] = _packed_cache.has(map) or _preload_failed.has(map)
+		_request_preload(map)
+	elif map != "":
+		_room_map = map
+	if str(room.get("mode", "")) == "lobby" and room.has("bots"):
+		_room_bots = bool(room.get("bots", false))
+		if not _i_am_queue_leader():
+			_lobby_bots = _room_bots
+
+
+# Leader first, then everyone else in the order they joined. The leader's lobby
+# team stays put. Each new layer of the three teams starts with one roll, then
+# the teams that did not get that roll follow in cycle order. That is the coin
+# flip between the two open teams after the leader, and the single roll for the
+# 4th player and the 7th player.
+func _plan_from_names(names: Array, leader: String, leader_team: int, prior_rolls: Array, seated: Dictionary = {}) -> Dictionary:
+	var ordered: Array = []
+	if leader != "":
+		ordered.append(leader)
+	for raw in names:
+		var who := str(raw)
+		if who == "" or _queue_has_name(ordered, who):
+			continue
+		if ordered.size() >= SLOTS:
+			break
+		ordered.append(who)
+	var counts: Array = [0, 0, 0]
+	var waiting: Array = []
+	var waiting_floor := -1
+	var rolls: Array = []
+	for item in prior_rolls:
+		rolls.append(int(item))
+	var cursor := 0
+	var plan: Array = []
+	for index in ordered.size():
+		var who := str(ordered[index])
+		var floor := _lowest_open_count(counts)
+		if waiting_floor != floor:
+			waiting.clear()
+			waiting_floor = floor
+		var team := 0
+		var kept := seated.has(_queue_name_key(who))
+		var fixed := leader_team >= 0 and leader_team <= 2 and _queue_name_key(who) == _queue_name_key(leader) and int(counts[leader_team]) == floor
+		if kept:
+			team = clampi(int(seated[_queue_name_key(who)]), 0, 2)
+			waiting.clear()
+		elif fixed:
+			team = leader_team
+		elif not waiting.is_empty():
+			team = int(waiting.pop_front())
+		else:
+			var options := _teams_at_count(counts, floor)
+			if options.is_empty():
+				team = 0
+			elif options.size() == 1:
+				team = int(options[0])
+			else:
+				var roll := 0
+				if cursor < rolls.size():
+					roll = int(rolls[cursor])
+				else:
+					roll = randi()
+					rolls.append(roll)
+				cursor += 1
+				team = int(options[roll % options.size()])
+				_queue_rest_of_layer(counts, waiting, team, floor)
+		counts[team] = int(counts[team]) + 1
+		plan.append({
+			"name": who,
+			"team": team,
+			"slot": index,
+		})
+	return {"plan": plan, "rolls": rolls, "names": ordered}
+
+
+func _lowest_open_count(counts: Array) -> int:
+	var best := 3
+	for team in 3:
+		var count := int(counts[team])
+		if count < 3 and count < best:
+			best = count
+	if best > 2:
+		return 0
+	return best
+
+
+func _teams_at_count(counts: Array, floor: int) -> Array:
+	var options: Array = []
+	for team in 3:
+		if int(counts[team]) == floor and int(counts[team]) < 3:
+			options.append(team)
+	return options
+
+
+func _queue_rest_of_layer(counts: Array, waiting: Array, chosen: int, floor: int) -> void:
+	waiting.clear()
+	for step in range(1, 3):
+		var team := (chosen + step) % 3
+		if int(counts[team]) == floor and int(counts[team]) < 3:
+			waiting.append(team)
+
+
+func _stamp_party_plan(room: Dictionary) -> void:
+	if Account.has_method("refresh_party"):
+		Account.refresh_party()
+	if str(room.get("leader", "")) == "":
+		room["leader"] = _queue_self
+	var names: Array = []
+	var raw_names = room.get("names", [])
+	if raw_names is Array:
+		names = raw_names.duplicate()
+	if Account.has_method("party_roster"):
+		var roster = Account.party_roster()
+		if roster is Array:
+			for raw in roster:
+				var who := str(raw)
+				if who == "" or _name_is_left(room, who):
+					continue
+				if not _queue_has_name(names, who) and names.size() < SLOTS:
+					names.append(who)
+	if not _queue_has_name(names, _queue_self) and names.size() < SLOTS and not _name_is_left(room, _queue_self):
+		names.append(_queue_self)
+	names = _drop_left(names, room)
+	var leader := str(room.get("leader", _queue_self))
+	var leader_team := -1
+	if str(room.get("mode", _queue_mode)) == "lobby":
+		leader_team = clampi(_lobby_team, 0, 2)
+		room["bots"] = _lobby_bots
+		if _room_map != "":
+			room["map"] = _room_map
+	var prior_rolls: Array = []
+	var raw_rolls = room.get("rolls", [])
+	if raw_rolls is Array:
+		prior_rolls = raw_rolls
+	var seated := _seated_teams(room.get("plan", []))
+	# A lobby leader can still switch their own team. Everyone already seated stays.
+	if str(room.get("mode", _queue_mode)) == "lobby":
+		seated.erase(_queue_name_key(leader))
+	var built := _plan_from_names(names, leader, leader_team, prior_rolls, seated)
+	room["names"] = built.get("names", names)
+	room["plan"] = built.get("plan", [])
+	room["rolls"] = built.get("rolls", [])
+
+
+func _watch_party_pull() -> void:
+	if _phase != PHASE_NONE or _wait_map or _queued:
+		return
+	if Account.has_method("in_party") and not bool(Account.in_party()):
+		return
+	if not Account.has_method("party_leader_name") or not Account.has_method("i_lead_party"):
+		return
+	if bool(Account.i_lead_party()):
+		return
+	var lead := str(Account.party_leader_name())
+	if lead == "":
+		return
+	_queue_self = _queue_identity()
+	if not _join_open_leader_room(lead):
+		return
+	_queued = true
+	if _queue_opened > 0.0:
+		_queue_time = float(Time.get_unix_time_from_system()) - _queue_opened
+	if _queue_mode != "lobby" and not _party_go and not _packed_cache.has(_room_map):
+		show_loading()
+
+
+func _local_slot() -> int:
+	if _queue_self == "":
+		_queue_self = _queue_identity()
+	if _party_plan.is_empty():
+		return 0
+	for index in _party_plan.size():
+		var entry = _party_plan[index]
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		if _queue_name_key(str(entry.get("name", ""))) == _queue_name_key(_queue_self):
+			return index
+	return -1
+
+
+# The leader can launch a solo room. A party member waits until the shared plan names them.
+func _local_is_seated() -> bool:
+	if _i_am_queue_leader() or _queue_leader == "":
+		return true
+	if _party_plan.is_empty():
+		return false
+	return _local_slot() >= 0
+
+
+func _fullest_room(rooms: Array, mode: String) -> Dictionary:
+	var best: Dictionary = {}
+	var best_count := -1
+	var best_opened := 0.0
+	for room in rooms:
+		if typeof(room) != TYPE_DICTIONARY:
+			continue
+		if str(room.get("mode", "")) != mode or bool(room.get("closed", false)):
+			continue
+		var count := _name_count(room.get("names", []))
+		if count < 1 or count >= SLOTS:
+			continue
+		var opened := float(room.get("opened", 0.0))
+		if count > best_count or (count == best_count and (best.is_empty() or opened < best_opened)):
+			best = room
+			best_count = count
+			best_opened = opened
+	return best
+
+
+func _room_by_id(rooms: Array, id: String) -> Dictionary:
+	for room in rooms:
+		if typeof(room) == TYPE_DICTIONARY and str(room.get("id", "")) == id:
+			return room
+	return {}
+
+
+func _replace_room(rooms: Array, room: Dictionary) -> void:
+	var id := str(room.get("id", ""))
+	for index in rooms.size():
+		var other = rooms[index]
+		if typeof(other) == TYPE_DICTIONARY and str(other.get("id", "")) == id:
+			rooms[index] = room
+			return
+	rooms.append(room)
+
+
+func _queue_has_name(names: Array, person: String) -> bool:
+	var key := _queue_name_key(person)
+	for raw in names:
+		if _queue_name_key(str(raw)) == key:
+			return true
+	return false
+
+
+func _name_count(names) -> int:
+	if names is Array:
+		return names.size()
+	return 0
+
+
+func _queue_name_key(raw: String) -> String:
+	return raw.strip_edges().to_lower()
+
+
+func _read_queue_rooms() -> Array:
+	if OS.has_feature("web") and Account.has_method("web_read"):
+		var text := str(Account.web_read(Account.WEB_QUEUES))
+		if text != "":
+			return _parse_queue_payload(text)
+	return _read_queue_file()
+
+
+func _read_queue_file() -> Array:
+	if not FileAccess.file_exists(QUEUE_PATH):
+		return []
+	var file := FileAccess.open(QUEUE_PATH, FileAccess.READ)
+	if file == null:
+		return []
+	var text := file.get_as_text()
+	file.close()
+	return _parse_queue_payload(text)
+
+
+func _parse_queue_payload(text: String) -> Array:
+	var parsed = JSON.parse_string(text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return []
+	var raw = parsed.get("rooms", [])
+	if raw is Array:
+		return raw
+	return []
+
+
+func _fresh_rooms(rooms: Array) -> Array:
+	var now := float(Time.get_unix_time_from_system())
+	var kept: Array = []
+	for room in rooms:
+		if typeof(room) != TYPE_DICTIONARY:
+			continue
+		if now - float(room.get("touch", 0.0)) > QUEUE_STALE:
+			continue
+		kept.append(room)
+	return kept
+
+
+# A remote queue file is merged with this browser's rooms. Replacing the file
+# would drop the local room whenever the other browser wrote first.
+func absorb_queue_document(body: String) -> String:
+	var incoming := _parse_queue_payload(body)
+	var by := {}
+	var order: Array[String] = []
+	for room in _read_queue_rooms():
+		if typeof(room) == TYPE_DICTIONARY:
+			_put_queue_room(by, order, (room as Dictionary).duplicate(true))
+	for room in incoming:
+		if typeof(room) == TYPE_DICTIONARY:
+			_put_queue_room(by, order, (room as Dictionary).duplicate(true))
+	var now := float(Time.get_unix_time_from_system())
+	var out: Array = []
+	for id in order:
+		var room: Dictionary = by[id]
+		if now - float(room.get("touch", 0.0)) > QUEUE_STALE:
+			continue
+		out.append(room)
+	return JSON.stringify({"rooms": out})
+
+
+func _store_rooms(rooms: Array, drop_id: String = "", drop_who: String = "", ping: bool = false) -> void:
+	var by := {}
+	var order: Array[String] = []
+	for room in _read_queue_rooms():
+		_put_queue_room(by, order, room)
+	for room in rooms:
+		_put_queue_room(by, order, room)
+	var now := float(Time.get_unix_time_from_system())
+	var drop_key := _queue_name_key(drop_who)
+	var out: Array = []
+	for id in order:
+		var room: Dictionary = by[id]
+		if now - float(room.get("touch", 0.0)) > QUEUE_STALE:
+			continue
+		if drop_id != "" and id == drop_id and drop_who == "*":
+			continue
+		if drop_id != "" and id == drop_id and drop_key != "":
+			var names: Array = []
+			var raw_names = room.get("names", [])
+			if raw_names is Array:
+				for raw in raw_names:
+					if _queue_name_key(str(raw)) == drop_key:
+						continue
+					names.append(str(raw))
+			if names.is_empty():
+				continue
+			room["names"] = names
+		out.append(room)
+	var payload := JSON.stringify({"rooms": out})
+	if Account.has_method("web_write"):
+		Account.web_write(Account.WEB_QUEUES, payload)
+	var file := FileAccess.open(QUEUE_PATH, FileAccess.WRITE)
+	if file != null:
+		file.store_string(payload)
+		file.close()
+	if Account.has_method("flush_storage"):
+		Account.flush_storage()
+	if ping and Account.has_method("announce"):
+		Account.announce("queue")
+
+
+# The leaving leader keeps the rolled map and the seats already dealt.
+# The next name becomes the queue leader. An empty room is removed.
+func _hand_off_queue() -> String:
+	var rooms := _fresh_rooms(_read_queue_rooms())
+	var mine := _room_by_id(rooms, _queue_id)
+	if mine.is_empty():
+		_queue_id = ""
+		return ""
+	var names := _drop_keys(mine.get("names", []), _name_key_set([_queue_self]))
+	if names.is_empty():
+		_store_rooms(rooms, _queue_id, "*", true)
+		_queue_id = ""
+		return ""
+	var next := str(names[0])
+	var left: Array = _keys_of(_name_key_set(mine.get("left", [])))
+	if not _queue_has_name(left, _queue_self):
+		left.append(_queue_name_key(_queue_self))
+	mine["names"] = names
+	mine["leader"] = next
+	mine["left"] = left
+	mine["plan"] = _plan_kept_for(mine.get("plan", []), names)
+	mine.erase("back")
+	mine["touch"] = float(Time.get_unix_time_from_system())
+	_replace_room(rooms, mine)
+	_store_rooms(rooms, "", "", true)
+	_queue_id = ""
+	return next
+
+
+func _mark_returned(room: Dictionary, who: String) -> void:
+	if who == "" or room.is_empty():
+		return
+	var back: Array = []
+	var raw = room.get("back", [])
+	if raw is Array:
+		back = raw.duplicate()
+	if not _queue_has_name(back, who):
+		back.append(who)
+	room["back"] = back
+
+
+func _name_key_set(raw) -> Dictionary:
+	var keys := {}
+	if raw is Array:
+		for item in raw:
+			var key := _queue_name_key(str(item))
+			if key != "":
+				keys[key] = true
+	elif raw is Dictionary:
+		for item in raw.keys():
+			var key := _queue_name_key(str(item))
+			if key != "":
+				keys[key] = true
+	return keys
+
+
+func _keys_of(keys: Dictionary) -> Array:
+	var names: Array = []
+	for key in keys.keys():
+		names.append(str(key))
+	return names
+
+
+func _drop_keys(raw, blocked: Dictionary) -> Array:
+	var names: Array = []
+	if not (raw is Array):
+		return names
+	for item in raw:
+		var who := str(item)
+		var key := _queue_name_key(who)
+		if key == "" or blocked.has(key) or _queue_has_name(names, who):
+			continue
+		names.append(who)
+	return names
+
+
+func _drop_left(raw, room: Dictionary) -> Array:
+	return _drop_keys(raw, _name_key_set(room.get("left", [])))
+
+
+func _name_is_left(room: Dictionary, who: String) -> bool:
+	return _name_key_set(room.get("left", [])).has(_queue_name_key(who))
+
+
+func _seated_teams(raw) -> Dictionary:
+	var seated := {}
+	if not (raw is Array):
+		return seated
+	for entry in raw:
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var who := str(entry.get("name", ""))
+		if who == "":
+			continue
+		seated[_queue_name_key(who)] = clampi(int(entry.get("team", 0)), 0, 2)
+	return seated
+
+
+func _plan_kept_for(raw, names: Array) -> Array:
+	var kept: Array = []
+	if not (raw is Array):
+		return kept
+	for entry in raw:
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var who := str(entry.get("name", ""))
+		if who == "" or not _queue_has_name(names, who):
+			continue
+		kept.append({
+			"name": who,
+			"team": clampi(int(entry.get("team", 0)), 0, 2),
+			"slot": int(entry.get("slot", kept.size())),
+		})
+	return kept
+
+
+# The named player drives one cart. A teammate who failed to load stays a
+# puppet and must not take the keyboard or the orbit camera.
+func _claim_local_driver() -> void:
+	if _queue_self == "":
+		_queue_self = _queue_identity()
+	var chosen = null
+	if _queue_self != "":
+		for fighter in _fighters:
+			if _queue_name_key(str(fighter.display_name)) == _queue_name_key(_queue_self):
+				chosen = fighter
+				break
+	if chosen == null:
+		for fighter in _fighters:
+			if not bool(fighter.bot) and not bool(fighter.party_remote):
+				chosen = fighter
+				break
+	if chosen == null:
+		return
+	var used := {1: true}
+	for fighter in _fighters:
+		var cart = fighter.cart
+		if cart == null or not is_instance_valid(cart):
+			continue
+		if fighter == chosen:
+			if not bool(fighter.alive):
+				cart.play_driver = false
+				cart.party_remote = false
+				fighter.party_remote = false
+				continue
+			fighter.party_remote = false
+			fighter.bot = false
+			cart.party_remote = false
+			cart.play_driver = true
+			cart.owner_id = 1
+			cart.collision_layer = 1
+			cart.collision_mask = 1
+			cart.set_physics_process(true)
+			cart.set_process(true)
+			_attach_tools(cart, false)
+			continue
+		cart.play_driver = false
+		if bool(fighter.party_remote):
+			cart.collision_layer = 1
+			cart.collision_mask = 0
+		var cam := cart.get_node_or_null("Camera3D") as Camera3D
+		if cam == null:
+			cam = cart.get_node_or_null("basecart/Camera3D") as Camera3D
+		if cam:
+			cam.current = false
+		var owner := int(cart.owner_id)
+		if owner == 1 or used.has(owner):
+			var next := -1
+			while used.has(next):
+				next -= 1
+			owner = next
+			cart.owner_id = owner
+		used[owner] = true
+	_puppet_shared_bots()
+
+
+func _ensure_drive_camera() -> void:
+	var local = _local()
+	if local == null or local.cart == null or not is_instance_valid(local.cart):
+		return
+	if not local.cart.has_method("wake_drive_camera"):
+		return
+	var camera := local.cart.get_node_or_null("Camera3D") as Camera3D
+	if camera == null:
+		camera = local.cart.get_node_or_null("basecart/Camera3D") as Camera3D
+	if camera == null or not camera.current:
+		local.cart.call("wake_drive_camera")
+
+
+func _put_queue_room(by: Dictionary, order: Array[String], room) -> void:
+	if typeof(room) != TYPE_DICTIONARY:
+		return
+	var id := str(room.get("id", ""))
+	if id == "":
+		return
+	if by.has(id):
+		var prior: Dictionary = by[id]
+		var incoming_names: Array = []
+		var raw_in = room.get("names", [])
+		if raw_in is Array:
+			incoming_names = raw_in
+		var left := _name_key_set(prior.get("left", []))
+		for key in _name_key_set(room.get("left", [])).keys():
+			left[key] = true
+		for key in _name_key_set(room.get("back", [])).keys():
+			left.erase(key)
+		var names: Array = []
+		var seen := {}
+		for list in [prior.get("names", []), incoming_names]:
+			if not (list is Array):
+				continue
+			for raw in list:
+				var key := _queue_name_key(str(raw))
+				if key == "" or seen.has(key) or left.has(key):
+					continue
+				seen[key] = true
+				names.append(str(raw))
+		room["names"] = names
+		room["left"] = _keys_of(left)
+		room.erase("back")
+		if bool(prior.get("closed", false)):
+			room["closed"] = true
+		if str(room.get("map", "")) == "":
+			room["map"] = str(prior.get("map", ""))
+		if float(room.get("opened", 0.0)) <= 0.0:
+			room["opened"] = float(prior.get("opened", 0.0))
+		var prior_lead := str(prior.get("leader", ""))
+		var next_lead := str(room.get("leader", ""))
+		if prior_lead != "" and _queue_has_name(names, prior_lead) and _queue_has_name(incoming_names, prior_lead):
+			room["leader"] = prior_lead
+		elif next_lead != "" and _queue_has_name(names, next_lead):
+			room["leader"] = next_lead
+		elif prior_lead != "" and _queue_has_name(names, prior_lead):
+			room["leader"] = prior_lead
+		elif not names.is_empty():
+			room["leader"] = str(names[0])
+		if bool(prior.get("go", false)):
+			room["go"] = true
+		var room_plan = room.get("plan", [])
+		var prior_plan = prior.get("plan", [])
+		var room_has := false
+		if room_plan is Array and not (room_plan as Array).is_empty():
+			room_has = true
+		if not room_has and prior_plan is Array:
+			room["plan"] = prior_plan
+		room["plan"] = _plan_kept_for(room.get("plan", []), names)
+		if not room.has("rolls") and prior.has("rolls"):
+			room["rolls"] = prior.get("rolls", [])
+		if not room.has("bots") and prior.has("bots"):
+			room["bots"] = prior.get("bots", false)
+	else:
+		order.append(id)
+		var left_keys := _name_key_set(room.get("left", []))
+		for key in _name_key_set(room.get("back", [])).keys():
+			left_keys.erase(key)
+		room["names"] = _drop_keys(room.get("names", []), left_keys)
+		room["left"] = _keys_of(left_keys)
+		room["plan"] = _plan_kept_for(room.get("plan", []), room.get("names", []))
+		room.erase("back")
+	by[id] = room
 
 
 func cached_scene(path: String) -> PackedScene:
@@ -324,7 +1342,17 @@ func queue_seconds() -> float:
 
 
 func queue_players() -> int:
-	return _queue_players if _queued else 0
+	return _queue_players
+
+
+func queue_map_name() -> String:
+	if not _queued or _queue_mode == "lobby":
+		return ""
+	return _map_title(_room_map)
+
+
+func queue_leader() -> String:
+	return _queue_leader if _queued else 0
 
 
 func lobby_map() -> String:
@@ -335,12 +1363,44 @@ func lobby_team() -> int:
 	return _lobby_team
 
 
+func i_choose_lobby() -> bool:
+	if not Account.has_method("party_leader_name") or not Account.has_method("i_lead_party"):
+		return true
+	var lead := str(Account.party_leader_name())
+	if lead == "":
+		return true
+	return bool(Account.i_lead_party())
+
+
+func assigned_team() -> int:
+	if not _party_plan.is_empty():
+		var slot := _local_slot()
+		if slot >= 0 and slot < _party_plan.size():
+			var entry = _party_plan[slot]
+			if typeof(entry) == TYPE_DICTIONARY:
+				return clampi(int(entry.get("team", 0)), 0, 2)
+		return -1
+	if _queue_mode == "lobby" or _round_mode == "lobby":
+		return clampi(_lobby_team, 0, 2)
+	return -1
+
+
 func lobby_bots() -> bool:
 	return _lobby_bots
 
 
 func lobby_team_count(team: int) -> int:
-	if team == clampi(_lobby_team, 0, 2):
+	var count := 0
+	var saw := false
+	for entry in _party_plan:
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		saw = true
+		if int(entry.get("team", -1)) == team:
+			count += 1
+	if saw:
+		return count
+	if team == clampi(_lobby_team, 0, 2) and (_queue_mode == "lobby" or _round_mode == "lobby"):
 		return 1
 	return 0
 
@@ -355,6 +1415,8 @@ func lobby_seat_count(team: int) -> int:
 
 
 func set_lobby_map(path: String) -> void:
+	if not i_choose_lobby():
+		return
 	var known := false
 	for entry in MAP_PATHS:
 		if entry == path:
@@ -368,21 +1430,29 @@ func set_lobby_map(path: String) -> void:
 	var ready: bool = _packed_cache.has(path) or _preload_failed.has(path)
 	_peer_loads["local"] = ready
 	_request_preload(path)
-	if not ready:
-		show_loading()
+	if _i_am_queue_leader():
+		_publish_lobby_room()
 
 
 func set_lobby_team(team: int) -> bool:
+	if not i_choose_lobby():
+		return false
 	if team < 0 or team > 2:
 		return false
 	if team != _lobby_team and lobby_team_count(team) >= 3:
 		return false
 	_lobby_team = team
+	if _queued and _queue_mode == "lobby" and _i_am_queue_leader():
+		_publish_lobby_room()
 	return true
 
 
 func set_lobby_bots(on: bool) -> void:
+	if not i_choose_lobby():
+		return
 	_lobby_bots = on
+	if _queued and _queue_mode == "lobby" and _i_am_queue_leader():
+		_publish_lobby_room()
 
 
 func driving_round() -> bool:
@@ -450,12 +1520,33 @@ func take_notice() -> String:
 
 func _process(delta: float) -> void:
 	delta = minf(delta, 0.1)
+	if Account.has_method("service"):
+		Account.service(delta)
+	if Account.has_method("consume_queue_nudge") and bool(Account.consume_queue_nudge()):
+		_queue_poll = 0.0
+		_party_watch = 0.0
+	_party_watch -= delta
+	if _party_watch <= 0.0:
+		_party_watch = 0.5
+		_watch_party_pull()
 	_tick_load_dots(delta)
 	_poll_room_load()
 	if _queued:
+		if _queue_mode == "lobby" and _i_am_queue_leader():
+			_lobby_publish -= delta
+			if _lobby_publish <= 0.0:
+				_lobby_publish = 1.0
+				_publish_lobby_room()
+		else:
+			_poll_shared_queue(delta)
 		if _queue_mode != "lobby":
-			_queue_time += delta
-		var fill_ready: bool = _queue_mode == "normal" and _queue_time >= NORMAL_FILL_SECONDS
+			if _queue_opened > 0.0:
+				_queue_time = float(Time.get_unix_time_from_system()) - _queue_opened
+			else:
+				_queue_time += delta
+		var fill_ready: bool = _queue_mode == "normal" and _queue_time >= NORMAL_FILL_SECONDS and (_i_am_queue_leader() or _local_is_seated())
+		if _party_go:
+			fill_ready = true
 		if _launch_when_ready or fill_ready:
 			_launch()
 		return
@@ -505,23 +1596,33 @@ func _unhandled_input(event: InputEvent) -> void:
 	get_viewport().set_input_as_handled()
 
 
+# Normal and ranked each roll one of the three maps. Every map has the same chance.
+# The leader's roll is what the room keeps, so everyone else preloads the same scene.
 func pick_map_path() -> String:
-	var ready: PackedStringArray = []
-	for path in MAP_PATHS:
-		if _scene_has_spawns(path):
-			ready.append(path)
-	if ready.is_empty():
-		return MAP_PATHS[0]
-	return ready[randi() % ready.size()]
+	if MAP_PATHS.is_empty():
+		return ""
+	# Reseed from the clock. A browser page was repeating the same first roll.
+	randomize()
+	return MAP_PATHS[randi_range(0, MAP_PATHS.size() - 1)]
 
 
-func _scene_has_spawns(path: String) -> bool:
-	if not ResourceLoader.exists(path):
+func _map_is_known(path: String) -> bool:
+	if path == "":
 		return false
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		return false
-	return file.get_as_text().contains("SpawnPoint")
+	for entry in MAP_PATHS:
+		if entry == path:
+			return true
+	return false
+
+
+func _map_title(path: String) -> String:
+	if path.ends_with("thecalderaofchickenlittle.tscn"):
+		return "The Caldera"
+	if path.ends_with("the_silicon_underground.tscn"):
+		return "Silicon"
+	if path.ends_with("nitro_city.tscn"):
+		return "Nitro City"
+	return ""
 
 
 func _claim_room_map() -> void:
@@ -532,19 +1633,51 @@ func _claim_room_map() -> void:
 
 
 func _request_preload(path: String) -> void:
-	if path == "" or _packed_cache.has(path) or _inflight.has(path):
+	if path == "" or _packed_cache.has(path) or _inflight.has(path) or _preload_failed.has(path):
 		return
-	var err := ResourceLoader.load_threaded_request(path, "", true)
+	# A browser export has no worker threads. A threaded request stays in
+	# progress and the loading box never leaves. The map is read on the main
+	# thread after the popup or the loading box has been drawn.
+	# Opening a custom lobby must not read the map yet, or the popup never appears.
+	if OS.has_feature("web"):
+		if _queue_mode == "lobby" and not _launch_when_ready and not _party_go:
+			return
+		_inflight.append(path)
+		if _web_hold < 2:
+			_web_hold = 2
+		return
+	var subthreads := OS.has_feature("threads")
+	var err := ResourceLoader.load_threaded_request(path, "", subthreads)
 	if err == OK:
 		_inflight.append(path)
 		return
 	var status := ResourceLoader.load_threaded_get_status(path)
 	if status == ResourceLoader.THREAD_LOAD_IN_PROGRESS or status == ResourceLoader.THREAD_LOAD_LOADED:
 		_inflight.append(path)
+		return
+	var packed := load(path) as PackedScene
+	if packed != null:
+		_packed_cache[path] = packed
+	else:
+		_preload_failed[path] = true
 
 
 func _poll_room_load() -> void:
 	if _inflight.is_empty():
+		_refresh_load_gate()
+		return
+	if OS.has_feature("web"):
+		if _web_hold > 0:
+			_web_hold -= 1
+			return
+		var pending: PackedStringArray = _inflight.duplicate()
+		_inflight = PackedStringArray()
+		for path in pending:
+			var packed := load(path) as PackedScene
+			if packed != null:
+				_packed_cache[path] = packed
+			else:
+				_preload_failed[path] = true
 		_refresh_load_gate()
 		return
 	var still := PackedStringArray()
@@ -584,26 +1717,55 @@ func _room_loads_done() -> bool:
 
 
 func _launch() -> void:
+	if _queued and not _local_is_seated():
+		return
 	if _room_map == "":
 		_claim_room_map()
-		_request_preload(_room_map)
+	# The lobby map is chosen before Start. On the web that file is read only once the leader starts, so the launch itself asks for it.
+	_request_preload(_room_map)
+	if _preload_failed.has(_room_map) and not _packed_cache.has(_room_map):
+		_abandon_map_load()
+		return
 	if not _room_loads_done():
 		show_loading()
 		return
 	_launch_map(_room_map)
 
 
+func _abandon_map_load() -> void:
+	_leave_shared_queue()
+	var failed := _room_map
+	if failed != "":
+		_preload_failed.erase(failed)
+	_queue_opened = 0.0
+	_queued = false
+	_launch_when_ready = false
+	_queue_mode = ""
+	_queue_time = 0.0
+	_queue_players = 0
+	_room_map = ""
+	_peer_loads.clear()
+	_wait_map = false
+	_round_mode = ""
+	_map_path = ""
+	_notice = "The map could not load"
+	hide_loading()
+
+
 func _launch_map(path: String) -> void:
 	if _wait_map or path == "":
 		return
+	_close_shared_room()
+	if Account.has_method("release_party"):
+		Account.release_party()
 	_launch_when_ready = false
 	_queued = false
 	_queue_players = SLOTS
 	_round_mode = _queue_mode
-	if _round_mode == "lobby" and _planned_seats.is_empty():
-		_planned_seats = _plan_lobby_seats()
 	if _round_mode != "lobby":
 		_planned_seats.clear()
+	elif _planned_seats.is_empty() and _party_plan.is_empty():
+		_planned_seats = _plan_lobby_seats()
 	_queue_mode = ""
 	_wait_map = true
 	_map_path = path
@@ -617,6 +1779,10 @@ func _commit_map_change() -> void:
 		hide_loading()
 		return
 	var packed: PackedScene = _packed_cache.get(_map_path) as PackedScene
+	if packed != null:
+		var got := str(packed.resource_path)
+		if got != "" and got != _map_path:
+			packed = null
 	var err := ERR_CANT_OPEN
 	if packed != null:
 		err = get_tree().change_scene_to_packed(packed)
@@ -701,9 +1867,11 @@ func _tick_load_dots(delta: float) -> void:
 	_load_label.text = "Loading" + dots
 
 
-# A normal round shuffles three of each role. A custom lobby keeps the
-# seat list made when Start Match was pressed.
+# A shared plan seats every human on the team they were given. A solo normal
+# round still shuffles three of each role.
 func _seat_roles() -> Array[int]:
+	if not _party_plan.is_empty():
+		return _roles_from_party()
 	if _round_mode == "lobby":
 		if _planned_seats.is_empty():
 			return _plan_lobby_seats()
@@ -715,23 +1883,61 @@ func _seat_roles() -> Array[int]:
 	return roles
 
 
-# The local player keeps the picked team. With bots on, every other seat
-# fills until each team has three.
+func _bots_fill_seats() -> bool:
+	if _round_mode == "lobby":
+		return _room_bots
+	if _queue_mode == "lobby":
+		return _lobby_bots
+	return true
+
+
+func _roles_from_party() -> Array[int]:
+	var roles: Array[int] = []
+	var counts: Array[int] = [0, 0, 0]
+	for entry in _party_plan:
+		if typeof(entry) != TYPE_DICTIONARY or roles.size() >= SLOTS:
+			continue
+		var team := clampi(int(entry.get("team", 0)), 0, 2)
+		roles.append(team)
+		counts[team] += 1
+	if not _bots_fill_seats():
+		return roles
+	for team in 3:
+		while counts[team] < 3 and roles.size() < SLOTS:
+			roles.append(int(team))
+			counts[team] += 1
+	return roles
+
+
+# The local player keeps the picked team. With bots on, the open seats fill
+# one layer at a time so the teams stay even.
 func _plan_lobby_seats() -> Array[int]:
 	var seats: Array[int] = [clampi(_lobby_team, 0, 2)]
 	if not _lobby_bots:
 		return seats
-	var counts: Array[int] = [0, 0, 0]
+	var counts: Array = [0, 0, 0]
 	counts[seats[0]] = 1
-	var rest: Array[int] = []
-	for team in 3:
-		var have: int = counts[team]
-		while have < 3:
-			rest.append(int(team))
-			have += 1
-	rest.shuffle()
-	for team in rest:
-		seats.append(int(team))
+	var waiting: Array = []
+	var waiting_floor := 0
+	while seats.size() < SLOTS:
+		var floor := _lowest_open_count(counts)
+		if waiting_floor != floor:
+			waiting.clear()
+			waiting_floor = floor
+		var team := 0
+		if not waiting.is_empty():
+			team = int(waiting.pop_front())
+		else:
+			var options := _teams_at_count(counts, floor)
+			if options.is_empty():
+				break
+			if options.size() == 1:
+				team = int(options[0])
+			else:
+				team = int(options[randi() % options.size()])
+				_queue_rest_of_layer(counts, waiting, team, floor)
+		counts[team] = int(counts[team]) + 1
+		seats.append(team)
 	return seats
 
 
@@ -739,9 +1945,42 @@ func _try_boot() -> void:
 	var scene := get_tree().current_scene
 	if scene == null or not scene.is_node_ready():
 		return
-	if str(scene.scene_file_path) != _map_path:
+	if str(scene.scene_file_path) != _map_path and not _scene_name_is_map(scene):
 		return
 	_boot(scene)
+
+
+# A packed scene change can leave the file path empty. The root name still
+# identifies the three maps, so the round can boot.
+func _scene_name_is_map(scene: Node) -> bool:
+	var title := str(scene.name)
+	if _map_path.ends_with("thecalderaofchickenlittle.tscn"):
+		return title == "The Caldera of Chicken Little"
+	if _map_path.ends_with("the_silicon_underground.tscn"):
+		return title == "The Silicon Underground"
+	if _map_path.ends_with("nitro_city.tscn"):
+		return title == "Nitro City"
+	return false
+
+
+# Compatibility on the web does not pick up the Silicon sky the way the
+# editor does. A cool fill brings the underground closer to that darkness.
+func _brighten_web_silicon(scene: Node) -> void:
+	if not OS.has_feature("web"):
+		return
+	if str(scene.name) != "The Silicon Underground":
+		return
+	var world := scene.get_node_or_null("WorldEnvironment") as WorldEnvironment
+	if world != null and world.environment != null:
+		var env := world.environment.duplicate() as Environment
+		if env != null:
+			env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+			env.ambient_light_color = Color(0.46, 0.52, 0.66)
+			env.ambient_light_energy = 0.42
+			world.environment = env
+	var sun := scene.get_node_or_null("DirectionalLight3D") as DirectionalLight3D
+	if sun != null:
+		sun.light_energy = 0.34
 
 
 func _boot(scene: Node) -> void:
@@ -752,6 +1991,7 @@ func _boot(scene: Node) -> void:
 		hide_loading()
 		get_tree().change_scene_to_file("res://client.tscn")
 		return
+	_brighten_web_silicon(scene)
 	_wait_map = false
 	_winner_team = -1
 	_wp_done = false
@@ -759,8 +1999,27 @@ func _boot(scene: Node) -> void:
 	_spectate = null
 	_dead_cam_on = false
 	_fighters.clear()
+	_paint_sent.clear()
+	_body_sent.clear()
+	_puppet_follow = false
+	_paint_resend = 0
 	_phase = PHASE_INTRO
 	_time_left = COUNT_SECONDS
+	_hunter_guard = 0.0
+	_boot_at = float(Time.get_unix_time_from_system())
+	_seen_hits.clear()
+	_seen_loads.clear()
+	_clock_at = 0.0
+	_clock_heard = 0.0
+	_clock_send = 0.0
+	_load_send = 0.0
+	_hit_serial = 0
+	_applying_remote = false
+	_match_round = ""
+	if _party_plan.size() >= 2 and _i_lead_match() and DisplayServer.get_name() != "headless":
+		_match_round = "%d" % int(_boot_at * 1000.0)
+		if Account.has_method("open_match"):
+			Account.open_match(_match_round)
 	_layer_key = -1
 	_layer_pending = -1
 	_layer_wait = 0.0
@@ -791,6 +2050,9 @@ func _boot(scene: Node) -> void:
 	var pools := _role_spawn_pools(marks)
 	var team_used: Array[int] = [0, 0, 0]
 	var bot_index := 0
+	var local_slot := _local_slot()
+	var gather_marker := _gather_marker(scene, marks)
+	var web_caldera: bool = OS.has_feature("web") and str(scene.name) == "The Caldera of Chicken Little"
 	for slot in roles.size():
 		var team_id: int = int(roles[slot])
 		var marker: Node3D = marks[slot % marks.size()]
@@ -801,17 +2063,37 @@ func _boot(scene: Node) -> void:
 			team_used[team_id] = index + 1
 			marker = pool[index % pool.size()] as Node3D
 			lap = int(index / float(pool.size()))
+		var gather := false
+		if web_caldera and team_id == 1:
+			gather = true
+		if gather:
+			marker = gather_marker
+			lap = slot
+		var seat_name := ""
+		if slot < _party_plan.size():
+			var entry = _party_plan[slot]
+			if typeof(entry) == TYPE_DICTIONARY:
+				seat_name = str(entry.get("name", ""))
+		var remote := seat_name != "" and _queue_name_key(seat_name) != _queue_name_key(_queue_self)
+		var mine := local_slot >= 0 and slot == local_slot and not remote
 		var cart: Variant = _CartScene.instantiate()
 		cart.name = "MatchCart%d" % slot
 		cart.team = team_id
-		cart.play_driver = slot == 0
+		cart.play_driver = mine
+		cart.party_remote = remote
 		cart.drive_locked = true
-		cart.owner_id = 1 if slot == 0 else -(slot + 1)
+		cart.owner_id = 1 if mine else -(slot + 1)
 		scene.add_child(cart)
-		cart.global_position = _spawn_position(scene, marker, lap)
+		cart.global_position = _spawn_position(scene, marker, lap, gather)
 		_face_marker(cart, marker)
-		cart.collision_layer = 1
-		cart.collision_mask = 1
+		if remote:
+			# Same layer as the driver so the carts bump. Mask 0 keeps this
+			# pose-driven body from running its own slide.
+			cart.collision_layer = 1
+			cart.collision_mask = 0
+		else:
+			cart.collision_layer = 1
+			cart.collision_mask = 1
 		cart.floor_max_angle = deg_to_rad(55.0)
 		cart.floor_snap_length = 0.35
 		cart.up_direction = Vector3.UP
@@ -821,14 +2103,20 @@ func _boot(scene: Node) -> void:
 		var fighter := Fighter.new()
 		fighter.cart = cart
 		fighter.team = team_id
-		fighter.bot = slot != 0
+		fighter.bot = not mine and not remote
+		fighter.party_remote = remote
 		fighter.home = cart.global_position
 		fighter.last_pos = cart.global_position
 		fighter.ledge_pos = cart.global_position
 		fighter.has_ledge = true
 		fighter.points_left = 5 if fighter.team == 0 else 0
-		if slot == 0:
-			fighter.display_name = Account.display_name()
+		if mine:
+			if _queue_self != "":
+				fighter.display_name = _queue_self
+			else:
+				fighter.display_name = Account.display_name()
+		elif remote:
+			fighter.display_name = seat_name
 		else:
 			fighter.display_name = BOT_NAMES[bot_index % BOT_NAMES.size()]
 			bot_index += 1
@@ -842,9 +2130,10 @@ func _boot(scene: Node) -> void:
 				cart.call("apply_loadout", int(fighter.defense), int(fighter.speed))
 		if fighter.bot and (int(fighter.team) == 0 or int(fighter.team) == 2):
 			_attach_tools(cart, false, false)
-		elif slot == 0 and (fighter.team == 0 or fighter.team == 2):
-			_attach_tools(cart, fighter.team == 2)
+		elif mine:
+			_attach_tools(cart, false)
 
+	_claim_local_driver()
 	var player = _local()
 	var driver: Node3D = null
 	if player != null:
@@ -869,9 +2158,12 @@ func _boot(scene: Node) -> void:
 	_spawn_caldera_dressing(scene)
 	_build_hud()
 	hide_loading()
+	_send_clock()
 
 
 func _tick(delta: float) -> void:
+	_sync_party_poses(delta)
+	_pull_shared_match()
 	_fit_caldera_layers(delta)
 	_refresh_lava_window()
 	if _dressing != null and is_instance_valid(_dressing):
@@ -879,40 +2171,44 @@ func _tick(delta: float) -> void:
 	_time_left -= delta
 	_cool_fighters(delta)
 	_move_tracers(delta)
+	if _phase == PHASE_INTRO or _phase == PHASE_PLAN or _phase == PHASE_TO_HUNT or _phase == PHASE_HUNT:
+		_tick_web_dress()
 	if _phase == PHASE_INTRO:
 		if not _scene_is_caldera():
 			_intro_spin += delta * 0.55
 		_place_intro()
 		_tick_bot_builds(delta)
-		if _time_left <= 0.0:
+		if not _shared_follow() and _time_left <= 0.0:
 			_finish_intro()
 	elif _phase == PHASE_PLAN:
 		_tick_motion(delta)
 		_tick_records()
 		_tick_hider_bots(delta)
+		_tick_web_ghost_plants(delta)
 		_tick_bot_builds(delta)
 		_tick_dig_tools()
 		_tick_triggers()
-		if _time_left <= 0.0:
+		if not _shared_follow() and _time_left <= 0.0:
 			_lock_everyone()
 			_start_count(PHASE_TO_HUNT)
 	elif _phase == PHASE_TO_HUNT:
 		_tick_motion(delta)
 		_tick_records()
 		_tick_bot_builds(delta)
-		if _time_left <= 0.0:
-			_phase = PHASE_HUNT
-			_time_left = HUNT_SECONDS
-			_set_drive_locked(false)
+		if not _shared_follow() and _time_left <= 0.0:
+			_begin_hunt()
 	elif _phase == PHASE_HUNT:
+		if _hunter_guard > 0.0 and not _shared_follow():
+			_hunter_guard = maxf(_hunter_guard - delta, 0.0)
 		_tick_motion(delta)
 		_tick_records()
 		_tick_hider_bots(delta)
+		_tick_web_ghost_plants(delta)
 		_tick_bot_builds(delta)
 		_tick_dig_tools()
 		_tick_triggers()
 		_check_wipe()
-		if _winner_team < 0 and _time_left <= 0.0:
+		if not _shared_follow() and _winner_team < 0 and _time_left <= 0.0:
 			if _alive_on(1) > 0:
 				_declare(1)
 			else:
@@ -920,9 +2216,25 @@ func _tick(delta: float) -> void:
 	elif _phase == PHASE_TO_END:
 		# Cars keep accelerating through this countdown. The tally locks them.
 		_tick_motion(delta)
-		if _time_left <= 0.0:
+		if not _shared_follow() and _time_left <= 0.0:
 			_show_tally()
+	_publish_shared_clock(delta)
+	_publish_loadout(delta)
 	_refresh_hud()
+
+
+func _begin_hunt() -> void:
+	_phase = PHASE_HUNT
+	_time_left = HUNT_SECONDS
+	_hunter_guard = HUNTER_GUARD
+	_claim_local_driver()
+	_set_drive_locked(false)
+	_ensure_drive_camera()
+	_send_clock()
+
+
+func _hunter_guarded(fighter) -> bool:
+	return fighter != null and int(fighter.team) == 0 and _hunter_guard > 0.0
 
 
 func _finish_intro() -> void:
@@ -931,17 +2243,18 @@ func _finish_intro() -> void:
 		_intro_cam.current = false
 		_intro_cam.queue_free()
 	_intro_cam = null
-	var local = _local()
-	if local and local.cart and is_instance_valid(local.cart) and local.cart.has_method("wake_drive_camera"):
-		local.cart.call("wake_drive_camera")
+	_claim_local_driver()
+	_ensure_drive_camera()
 	_phase = PHASE_PLAN
 	_time_left = PLAN_SECONDS
 	_set_drive_locked(false)
+	_send_clock()
 
 
 func _start_count(phase: int) -> void:
 	_phase = phase
 	_time_left = COUNT_SECONDS
+	_send_clock()
 
 
 func _declare(team: int) -> void:
@@ -960,6 +2273,7 @@ func _show_tally() -> void:
 		_dim.visible = true
 	if _tally:
 		_tally.visible = true
+	_send_clock()
 
 
 func _on_back() -> void:
@@ -968,9 +2282,19 @@ func _on_back() -> void:
 
 
 func _clear_round() -> void:
+	if _shared_lead() and Account.has_method("close_match"):
+		Account.close_match()
+	_match_round = ""
+	_seen_hits.clear()
+	_seen_loads.clear()
 	_phase = PHASE_NONE
+	_party_plan = []
+	_party_go = false
+	_queue_leader = ""
+	_queue_id = ""
 	_winner_team = -1
 	_time_left = 0.0
+	_hunter_guard = 0.0
 	_action_held = false
 	_spectate = null
 	_dead_cam_on = false
@@ -1006,7 +2330,6 @@ func _clear_round() -> void:
 	_role_callout = null
 	_action = null
 	_whistle = null
-	_skip_wait = null
 	_map_label = null
 	_song_label = null
 	_roster = null
@@ -1037,6 +2360,9 @@ func _clear_round() -> void:
 
 
 func _tick_motion(delta: float) -> void:
+	# The leader drives the bots. Followers play the shared poses.
+	if _shared_follow():
+		return
 	for fighter in _fighters:
 		if not fighter.bot or not fighter.alive or fighter.brain == null or fighter.cart == null:
 			continue
@@ -1063,6 +2389,8 @@ func _tick_records() -> void:
 
 
 func _tick_hider_bots(delta: float) -> void:
+	if _shared_follow():
+		return
 	for fighter in _fighters:
 		if not fighter.bot or int(fighter.team) != 1 or not bool(fighter.alive):
 			continue
@@ -1091,6 +2419,86 @@ func _tick_hider_bots(delta: float) -> void:
 				fighter.hide_wait = 0.0
 			else:
 				_cover_hider(fighter, delta)
+
+
+# One corner triangle, then one body paint, per frame. Web only.
+func _tick_web_dress() -> void:
+	if not OS.has_feature("web") or _shared_follow():
+		return
+	for fighter in _fighters:
+		if not bool(fighter.bot) or not bool(fighter.alive) or int(fighter.team) != 0:
+			continue
+		if fighter.cart == null or not is_instance_valid(fighter.cart):
+			continue
+		var step := int(fighter.dress_step)
+		if step >= 4:
+			continue
+		_web_hunter_corner(fighter, step)
+		fighter.dress_step = step + 1
+		return
+	for fighter in _fighters:
+		if not bool(fighter.bot) or not bool(fighter.alive) or int(fighter.team) == 0:
+			continue
+		if int(fighter.dress_step) >= 1:
+			continue
+		if fighter.cart == null or not is_instance_valid(fighter.cart):
+			continue
+		if not _web_paint_body(fighter):
+			return
+		fighter.dress_step = 1
+		return
+
+
+func _web_paint_body(fighter) -> bool:
+	var origin: Vector3 = fighter.cart.global_position
+	var picture := _ground_swatch(origin)
+	if picture == null or picture.is_empty():
+		return false
+	_paint_body_and_wheels(fighter.cart, picture)
+	return true
+
+
+func _web_hunter_corner(fighter, step: int) -> void:
+	_attach_tools(fighter.cart, false, false)
+	var tools = fighter.cart.get_node_or_null("UGCTools")
+	if tools == null:
+		return
+	var span := _deck_span(tools, fighter.cart)
+	if span.x < 1 or span.y < 1:
+		return
+	var col := 0 if step % 2 == 0 else span.x - 1
+	var row := 0 if step < 2 else span.y - 1
+	var placed = tools.call("place_on_deck", fighter.cart, col, row, 0, _Tools.PLACE_TRI)
+	if placed is EditablePrimitive:
+		(placed as EditablePrimitive).apply_texture(_solid_swatch(_SPIKE_COLORS[0]))
+
+
+# Ghost bots plant with the hiders. The first hunt shot nearby sends them out to shoot.
+func _tick_web_ghost_plants(_delta: float) -> void:
+	if not OS.has_feature("web") or _shared_follow():
+		return
+	for fighter in _fighters:
+		if not bool(fighter.bot) or int(fighter.team) != 2 or not bool(fighter.alive):
+			continue
+		if bool(fighter.hunt_panic):
+			continue
+		if fighter.cart == null or not is_instance_valid(fighter.cart):
+			continue
+		var hunter_distance := _nearest_team_gap(fighter, 0)
+		var digging: bool = bool(fighter.cart.is_digging())
+		var planted: bool = bool(fighter.cart.has_planted())
+		if not digging and not planted:
+			if _hider_nest_ready(fighter, hunter_distance):
+				fighter.panicked = false
+				fighter.cart.start_dig()
+		elif planted and not bool(fighter.panicked):
+			if not bool(fighter.hide_mark):
+				_mark_hide_shots(fighter)
+			if _phase == PHASE_HUNT and _hunter_opened_fire(fighter):
+				fighter.cart.panic_hop()
+				fighter.panicked = true
+				fighter.hunt_panic = true
+				fighter.hide_mark = false
 
 
 func _hider_nest_ready(fighter, hunter_distance: float) -> bool:
@@ -1172,6 +2580,10 @@ func _hunter_opened_fire(fighter) -> bool:
 
 
 func _cover_hider(fighter, delta: float) -> void:
+	# Browser carts plant and whistle. They do not build a deck of shapes.
+	if OS.has_feature("web"):
+		fighter.hide_step = -1
+		return
 	if int(fighter.hide_step) < 0:
 		return
 	fighter.hide_wait = float(fighter.hide_wait) - delta
@@ -1289,6 +2701,8 @@ func _place_replica(fighter, tools, span: Vector2i, slot: int) -> bool:
 
 
 func _tick_bot_builds(delta: float) -> void:
+	if OS.has_feature("web") or _shared_follow():
+		return
 	for fighter in _fighters:
 		if not bool(fighter.bot) or not bool(fighter.alive) or fighter.brain == null:
 			continue
@@ -1755,9 +3169,10 @@ func feet_on_ground(cart: Node3D) -> bool:
 	return absf(height - feet_y) <= 0.55
 
 
-# A step the cart should not drive. Steeper than about 50 degrees is a wall
-# or a cliff. A hider dropping a shaft may still take that drop. A 45 degree
-# ramp passes. Lava columns are blocked for every role.
+# A step the cart should not drive. A climb near 53 degrees passes. About one
+# 8 m cell in six also takes a climb up to the cart's 55 degree limit, or a
+# drop shorter than 16 m. The same cell keeps that choice. A hider dropping a
+# shaft may still take any drop. Lava columns stay blocked for every role.
 func bot_path_blocked(from: Vector3, to: Vector3, allow_shaft: bool) -> bool:
 	# Silicon carts drive the mesh decks. The heightmap under them is the ocean,
 	# and sampling it on every step does not see a wall.
@@ -1772,13 +3187,35 @@ func bot_path_blocked(from: Vector3, to: Vector3, allow_shaft: bool) -> bool:
 	if not is_finite(here):
 		return false
 	var run := Vector2(to.x - from.x, to.z - from.z).length()
+	var rise := there - here
+	return bot_grade_blocked(rise, run, allow_shaft, to)
+
+
+# Stable for the life of the cell. About one cell in six.
+func bot_cell_brave(spot: Vector3) -> bool:
+	var x := int(floorf(spot.x * 0.125))
+	var z := int(floorf(spot.z * 0.125))
+	var cell := (x * 374761393) ^ (z * 668265263)
+	cell = cell ^ (cell >> 16)
+	return posmod(cell, 6) == 0
+
+
+# Grade test used by the path check. The two height samples stay with the caller.
+func bot_grade_blocked(rise: float, run: float, allow_shaft: bool, spot: Vector3) -> bool:
 	if run < 0.75:
 		return false
-	var rise := there - here
-	# Same limit down the hill. A 45 degree ramp passes. A shaft or a wall does not.
-	if absf(rise) > run * 1.19 and not (allow_shaft and rise < 0.0):
+	var grade := absf(rise) / run
+	if rise >= 0.0:
+		if grade <= 1.32:
+			return false
+		if grade <= 1.43 and bot_cell_brave(spot):
+			return false
 		return true
-	return false
+	if grade <= 1.19 or allow_shaft:
+		return false
+	if -rise < 16.0 and bot_cell_brave(spot):
+		return false
+	return true
 
 
 # Standing height at a spot, including a cave floor under a hole. Bots use the
@@ -1874,6 +3311,11 @@ func _tick_dig_tools() -> void:
 			continue
 		if fighter.cart == null or not is_instance_valid(fighter.cart):
 			continue
+		# A remote cart keeps the build it synced. This browser must not open a
+		# second Build dock that can paint or sculpt that player.
+		if bool(fighter.party_remote):
+			fighter.tools_ready = true
+			continue
 		if not fighter.cart.has_planted():
 			continue
 		fighter.tools_ready = true
@@ -1890,6 +3332,10 @@ func _tick_triggers() -> void:
 		return
 	for fighter in _fighters:
 		if fighter.bot:
+			# One client owns bot guns. Both were applying their own shots,
+			# so the same bot killed a player twice.
+			if _shared_follow():
+				continue
 			_bot_trigger(fighter)
 
 
@@ -1921,9 +3367,8 @@ func _try_whistle(fighter) -> void:
 		return
 	if fighter.cart == null or not is_instance_valid(fighter.cart) or not fighter.cart.has_planted():
 		return
-	if not _hunter_in_laser_range(fighter):
-		return
-	fighter.whistles = int(fighter.whistles) + 1
+	if _hunter_in_laser_range(fighter):
+		fighter.whistles = int(fighter.whistles) + 1
 	fighter.whistle_cd = WHISTLE_GAP
 	_play_cart_sfx(fighter.cart, "whistle")
 
@@ -2099,7 +3544,7 @@ func _spawn_tracer(fighter) -> void:
 		slack = 5.5
 	if struck != null and (wall_dist < 0.0 or hit_dist <= wall_dist + slack):
 		end = origin + dir * hit_dist
-		if struck.alive and fighter.team != struck.team and struck.cart and is_instance_valid(struck.cart) and struck.cart.has_method("flash_hit"):
+		if struck.alive and fighter.team != struck.team and not _hunter_guarded(struck) and struck.cart and is_instance_valid(struck.cart) and struck.cart.has_method("flash_hit"):
 			struck.cart.call("flash_hit")
 		_apply_hit(fighter, struck, _strength(fighter))
 	elif wall_dist >= 0.0:
@@ -2108,6 +3553,7 @@ func _spawn_tracer(fighter) -> void:
 	if travel < 0.2:
 		return
 	_spawn_beam(origin, dir, travel, TEAM_COLOR[clampi(int(fighter.team), 0, 2)], fighter.cart, forward_speed)
+	_publish_beam(fighter, origin, dir, travel, forward_speed)
 
 
 func _beam_hits_cart(origin: Vector3, dir: Vector3, reach: float, cart: Node3D) -> float:
@@ -2760,8 +4206,18 @@ func _apply_hit(attacker, target, amount: int) -> void:
 	var same_team := int(attacker.team) == int(target.team)
 	if not attacker_alive or not target_alive or same_team:
 		return
-	_play_cart_sfx(target.cart, "damage")
+	if _hunter_guarded(target):
+		return
 	var pool := maxi(int(target.hits_per_heart), 1)
+	_commit_damage(attacker, target, amount, pool)
+
+
+func _commit_damage(attacker, target, amount: int, pool: int) -> void:
+	if target == null or amount <= 0 or not bool(target.alive):
+		return
+	if pool <= 0:
+		pool = maxi(int(target.hits_per_heart), 1)
+	_play_cart_sfx(target.cart, "damage")
 	var fill := int(target.heart_fill) + amount
 	target.heart_fill = fill
 	while bool(target.alive) and fill >= pool:
@@ -2773,20 +4229,31 @@ func _apply_hit(attacker, target, amount: int) -> void:
 			target.hearts = 0
 			target.heart_fill = 0
 			target.alive = false
-			attacker.kills = int(attacker.kills) + 1
-			if int(attacker.team) == 0 and int(target.team) == 2:
-				attacker.ghost_kills = int(attacker.ghost_kills) + 1
+			if attacker != null and attacker != target:
+				attacker.kills = int(attacker.kills) + 1
+				if int(attacker.team) == 0 and int(target.team) == 2:
+					attacker.ghost_kills = int(attacker.ghost_kills) + 1
 			if target.cart and is_instance_valid(target.cart):
 				target.cart.drive_locked = true
 				target.cart.drive_throttle = 0.0
 				target.cart.drive_steer = 0.0
 				if target.cart.has_method("present_death"):
 					target.cart.call("present_death")
+			if not _applying_remote:
+				_publish_hit(attacker, target, amount, pool, "pool")
 			_check_wipe()
+			_refresh_roster()
+			_refresh_own_hearts(_local())
 			return
+	if not _applying_remote:
+		_publish_hit(attacker, target, amount, pool, "pool")
+	_refresh_roster()
+	_refresh_own_hearts(_local())
 
 
 func _check_wipe() -> void:
+	if _shared_follow():
+		return
 	if _winner_team >= 0:
 		return
 	if _phase != PHASE_PLAN and _phase != PHASE_HUNT:
@@ -2824,6 +4291,7 @@ func _lock_fighter(fighter) -> void:
 			fighter.cart.call("apply_loadout", int(fighter.defense), int(fighter.speed))
 	else:
 		fighter.hits_per_heart = 1
+	_send_load(fighter)
 
 
 func _roll_stats(fighter) -> void:
@@ -2875,6 +4343,7 @@ func _spend(stat: String, direction: int) -> void:
 		local.damage = value
 	if local.cart != null and is_instance_valid(local.cart) and local.cart.has_method("apply_loadout"):
 		local.cart.call("apply_loadout", int(local.defense), int(local.speed))
+	_send_load(local)
 	_refresh_hud()
 
 
@@ -2889,12 +4358,19 @@ func _set_drive_locked(on: bool) -> void:
 	for fighter in _fighters:
 		if fighter.cart and is_instance_valid(fighter.cart):
 			var hold := on or not bool(fighter.alive) or bool(fighter.dummy)
-			if _phase == PHASE_PLAN and int(fighter.team) == 0:
-				hold = true
+			var turn_only := false
+			if _phase == PHASE_PLAN and int(fighter.team) == 0 and bool(fighter.alive) and not bool(fighter.dummy):
+				if bool(fighter.bot):
+					hold = true
+				else:
+					hold = false
+					turn_only = true
 			fighter.cart.drive_locked = hold
-			if hold:
+			fighter.cart.park_throttle = turn_only
+			if hold or turn_only:
 				fighter.cart.drive_throttle = 0.0
-				fighter.cart.drive_steer = 0.0
+				if hold:
+					fighter.cart.drive_steer = 0.0
 				if _phase == PHASE_PLAN and int(fighter.team) == 0:
 					fighter.cart.velocity = Vector3.ZERO
 
@@ -2951,9 +4427,12 @@ func _nearest_fighter(source, team: int):
 
 
 func _local():
+	# Party humans are not bots. The first of those is the leader, so a
+	# follower window would watch and broadcast that cart.
 	for fighter in _fighters:
-		if not fighter.bot:
-			return fighter
+		if fighter.bot or fighter.party_remote:
+			continue
+		return fighter
 	return null
 
 
@@ -2984,8 +4463,915 @@ func _collect_rids(node: Node, into: Array[RID]) -> void:
 		_collect_rids(child, into)
 
 
-func _spawn_position(scene: Node, marker: Node3D, lap: int) -> Vector3:
-	var spot := marker.global_position + Vector3(float(lap) * 3.5, 0.0, 0.0)
+func _gather_marker(scene: Node, marks: Array[Node3D]) -> Node3D:
+	if str(scene.name) == "The Caldera of Chicken Little":
+		for marker in marks:
+			if is_finite(_top_ground(scene, marker.global_position, marker.global_position.y)):
+				return marker
+	return marks[0]
+
+
+func _seat_on_top(scene: Node, spot: Vector3, surface_y: float) -> Vector3:
+	var ground := _top_ground(scene, spot, surface_y)
+	if is_finite(ground):
+		return Vector3(spot.x, ground + 0.6, spot.z)
+	var step := 10.0
+	for ring in 8:
+		for spoke in 8:
+			var angle := float(spoke) * TAU / 8.0
+			var reach := step * float(ring + 1)
+			var try_spot := spot + Vector3(cos(angle) * reach, 0.0, sin(angle) * reach)
+			ground = _top_ground(scene, try_spot, surface_y)
+			if is_finite(ground):
+				return Vector3(try_spot.x, ground + 0.6, try_spot.z)
+	return Vector3(spot.x, NAN, spot.z)
+
+
+func _top_ground(scene: Node, spot: Vector3, surface_y: float) -> float:
+	var top := scene.get_node_or_null("Terrain3D")
+	if top == null:
+		return NAN
+	var data = top.get("data")
+	if data == null or not bool(data.has_regionp(spot)):
+		return NAN
+	if bool(data.get_control_hole(spot)):
+		return NAN
+	var ground := float(data.get_height(spot))
+	if not is_finite(ground):
+		return NAN
+	if absf(ground - surface_y) > 40.0:
+		return NAN
+	return ground
+
+
+# Live browsers share one phase clock and one hit log. The shooter still
+# resolves the beam locally, then the other browser applies that same hit.
+func _shared_live() -> bool:
+	if DisplayServer.get_name() == "headless":
+		return false
+	if _party_plan.size() < 2:
+		return false
+	return Account.has_method("post_hit")
+
+
+func _match_authority_name() -> String:
+	if _queue_leader != "":
+		return _queue_leader
+	if Account.has_method("party_leader_name"):
+		var party_lead := str(Account.party_leader_name())
+		if party_lead != "":
+			return party_lead
+	for entry in _party_plan:
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var seat_name := str(entry.get("name", ""))
+		if seat_name != "":
+			return seat_name
+	return _queue_self
+
+
+func _i_lead_match() -> bool:
+	if _queue_self == "":
+		return false
+	return _queue_name_key(_match_authority_name()) == _queue_name_key(_queue_self)
+
+
+func _shared_lead() -> bool:
+	return _shared_live() and _i_lead_match()
+
+
+func _shared_follow() -> bool:
+	if not _shared_live() or _i_lead_match():
+		return false
+	# No clock for a few seconds means the leader's browser is gone.
+	# This client finishes the round on its own instead of waiting forever.
+	var now := float(Time.get_unix_time_from_system())
+	var heard := _clock_heard
+	if heard <= 0.0:
+		heard = _boot_at
+	return now - heard <= 3.0
+
+
+func _fighter_named(raw: String):
+	if raw == "":
+		return null
+	var key := _queue_name_key(raw)
+	for fighter in _fighters:
+		if _queue_name_key(str(fighter.display_name)) == key:
+			return fighter
+	return null
+
+
+func _pull_shared_match() -> void:
+	if not _shared_live() or not Account.has_method("match_clock"):
+		return
+	_apply_shared_clock(Account.match_clock())
+	_apply_shared_hits(Account.match_hits())
+	_apply_shared_loads(Account.match_loads())
+
+
+func _apply_shared_clock(row: Dictionary) -> void:
+	if _shared_lead() or row.is_empty() or not row.has("phase"):
+		return
+	var at := float(row.get("at", 0.0))
+	# The same clock is still in the store on later frames. Applying it again
+	# would pin the countdown to that old second.
+	if at < _boot_at - 1.0 or at <= _clock_at:
+		return
+	var round_id := str(row.get("round", ""))
+	if round_id != "" and round_id != _match_round:
+		_match_round = round_id
+		_seen_hits.clear()
+		_seen_loads.clear()
+	_clock_at = at
+	_clock_heard = float(Time.get_unix_time_from_system())
+	var phase := int(row.get("phase", _phase))
+	var left := float(row.get("time", _time_left))
+	var winner := int(row.get("winner", -1))
+	var guard := float(row.get("guard", _hunter_guard))
+	_enter_shared_phase(phase, left, winner, guard)
+
+
+func _enter_shared_phase(phase: int, left: float, winner: int, guard: float) -> void:
+	if winner >= 0 and _winner_team < 0:
+		_winner_team = winner
+	if phase == _phase:
+		_time_left = left
+		if phase == PHASE_HUNT:
+			_hunter_guard = guard
+		return
+	if phase == PHASE_PLAN:
+		if _phase == PHASE_INTRO:
+			_finish_intro()
+		_time_left = left
+		return
+	if phase == PHASE_TO_HUNT:
+		if _phase == PHASE_INTRO:
+			_finish_intro()
+		if _phase == PHASE_PLAN:
+			_lock_everyone()
+			_start_count(PHASE_TO_HUNT)
+		_time_left = left
+		return
+	if phase == PHASE_HUNT:
+		if _phase == PHASE_INTRO:
+			_finish_intro()
+		if _phase == PHASE_PLAN:
+			_lock_everyone()
+		if _phase != PHASE_HUNT:
+			_begin_hunt()
+		_time_left = left
+		_hunter_guard = guard
+		return
+	if phase == PHASE_TO_END:
+		if _phase == PHASE_INTRO:
+			_finish_intro()
+		if _phase == PHASE_PLAN or _phase == PHASE_HUNT or _phase == PHASE_TO_HUNT:
+			_start_count(PHASE_TO_END)
+		_time_left = left
+		return
+	if phase == PHASE_TALLY:
+		if _phase != PHASE_TALLY:
+			_show_tally()
+		return
+	_phase = phase
+	_time_left = left
+
+
+func _apply_shared_hits(hits: Dictionary) -> void:
+	if _match_round == "":
+		return
+	for id in hits.keys():
+		var row = hits[id]
+		if typeof(row) != TYPE_DICTIONARY:
+			continue
+		var key := str(id)
+		if _seen_hits.has(key):
+			continue
+		var hit_round := str(row.get("round", ""))
+		if hit_round != _match_round:
+			continue
+		if float(row.get("at", 0.0)) < _boot_at - 1.0:
+			continue
+		if _fighter_named(str(row.get("to", ""))) == null:
+			continue
+		_seen_hits[key] = true
+		_apply_one_hit(row)
+
+
+func _apply_one_hit(row: Dictionary) -> void:
+	var target = _fighter_named(str(row.get("to", "")))
+	if target == null or not bool(target.alive):
+		return
+	var kind := str(row.get("kind", "pool"))
+	if kind == "left":
+		return
+	_applying_remote = true
+	if kind == "heart":
+		var cart: CharacterBody3D = target.cart as CharacterBody3D
+		if cart != null:
+			_lose_lava_life(target, cart)
+	else:
+		var pool := int(row.get("pool", 1))
+		if pool > 0:
+			target.hits_per_heart = pool
+		if target.cart != null and is_instance_valid(target.cart) and target.cart.has_method("flash_hit"):
+			target.cart.call("flash_hit")
+		var attacker = _fighter_named(str(row.get("from", "")))
+		_commit_damage(attacker, target, int(row.get("amount", 1)), pool)
+	_applying_remote = false
+
+
+func _apply_shared_loads(loads: Dictionary) -> void:
+	var local = _local()
+	for key in loads.keys():
+		var row = loads[key]
+		if typeof(row) != TYPE_DICTIONARY:
+			continue
+		var at := float(row.get("at", 0.0))
+		if at < _boot_at - 1.0:
+			continue
+		if float(_seen_loads.get(str(key), 0.0)) >= at:
+			continue
+		var fighter = _fighter_named(str(row.get("n", "")))
+		if fighter == null:
+			continue
+		if local != null and fighter == local:
+			continue
+		if bool(fighter.bot) and not _shared_follow():
+			continue
+		_seen_loads[str(key)] = at
+		var defense := int(row.get("def", fighter.defense))
+		var speed := int(row.get("spd", fighter.speed))
+		var changed := defense != int(fighter.defense) or speed != int(fighter.speed)
+		fighter.defense = defense
+		fighter.speed = speed
+		fighter.damage = int(row.get("dmg", fighter.damage))
+		fighter.stats_locked = bool(row.get("locked", fighter.stats_locked))
+		var hits := int(row.get("hits", 0))
+		if hits > 0:
+			fighter.hits_per_heart = hits
+		if changed and fighter.cart != null and is_instance_valid(fighter.cart) and fighter.cart.has_method("apply_loadout"):
+			fighter.cart.call("apply_loadout", defense, speed)
+
+
+func _publish_shared_clock(delta: float) -> void:
+	if not _shared_lead():
+		return
+	_clock_send -= delta
+	if _clock_send > 0.0:
+		return
+	_clock_send = 0.25
+	_send_clock()
+
+
+func _send_clock() -> void:
+	if not _shared_lead() or not Account.has_method("post_clock"):
+		return
+	if _match_round == "":
+		_match_round = "%d" % int(_boot_at * 1000.0)
+	Account.post_clock({
+		"round": _match_round,
+		"phase": _phase,
+		"time": _time_left,
+		"winner": _winner_team,
+		"guard": _hunter_guard,
+		"at": float(Time.get_unix_time_from_system()),
+		"boot": _boot_at,
+	})
+
+
+func _publish_loadout(delta: float) -> void:
+	if not _shared_live():
+		return
+	_load_send -= delta
+	if _load_send > 0.0:
+		return
+	_load_send = 1.0
+	var local = _local()
+	if local != null:
+		_send_load(local)
+	if not _shared_lead():
+		return
+	for fighter in _fighters:
+		if bool(fighter.bot):
+			_send_load(fighter)
+
+
+func _send_load(fighter) -> void:
+	if not _shared_live() or fighter == null or not Account.has_method("post_load"):
+		return
+	var name := str(fighter.display_name)
+	if name == "":
+		return
+	var hits := 1
+	if int(fighter.team) == 0:
+		hits = mini(3, 1 + int(fighter.defense))
+	Account.post_load({
+		"n": name,
+		"def": int(fighter.defense),
+		"spd": int(fighter.speed),
+		"dmg": int(fighter.damage),
+		"hits": hits,
+		"locked": bool(fighter.stats_locked),
+		"at": float(Time.get_unix_time_from_system()),
+	})
+
+
+func _publish_hit(attacker, target, amount: int, pool: int, kind: String) -> void:
+	if _applying_remote or not _shared_live() or target == null:
+		return
+	if not Account.has_method("post_hit"):
+		return
+	_hit_serial += 1
+	var who := _queue_self
+	if who == "":
+		who = str(target.display_name)
+	var id := "%s|%s|%d" % [_queue_name_key(who), _match_round, _hit_serial]
+	_seen_hits[id] = true
+	var from_name := ""
+	if attacker != null:
+		from_name = str(attacker.display_name)
+	Account.post_hit({
+		"id": id,
+		"to": str(target.display_name),
+		"from": from_name,
+		"amount": amount,
+		"pool": pool,
+		"kind": kind,
+		"at": float(Time.get_unix_time_from_system()),
+		"round": _match_round,
+	})
+
+
+# The shooter already drew this beam. Other browsers only draw it.
+# Damage stays on the hit message, so a beam never applies a second hit.
+func _publish_beam(fighter, origin: Vector3, dir: Vector3, length: float, speed: float) -> void:
+	if not _shared_live() or fighter == null or not Account.has_method("post_beam"):
+		return
+	_beam_serial += 1
+	var who := str(fighter.display_name)
+	var id := "%s|%d|%d" % [_queue_name_key(who), Time.get_ticks_msec(), _beam_serial]
+	_remember_beam(id)
+	Account.post_beam({
+		"id": id,
+		"who": who,
+		"team": clampi(int(fighter.team), 0, 2),
+		"o": [snappedf(origin.x, 0.01), snappedf(origin.y, 0.01), snappedf(origin.z, 0.01)],
+		"d": [snappedf(dir.x, 0.001), snappedf(dir.y, 0.001), snappedf(dir.z, 0.001)],
+		"n": snappedf(length, 0.01),
+		"s": snappedf(speed, 0.1),
+	})
+
+
+func show_remote_beam(row: Dictionary) -> void:
+	if _phase != PHASE_HUNT:
+		return
+	var id := str(row.get("id", ""))
+	if id != "" and _seen_beams.has(id):
+		return
+	if id != "":
+		_remember_beam(id)
+	var origin_raw = row.get("o")
+	var dir_raw = row.get("d")
+	if typeof(origin_raw) != TYPE_ARRAY or typeof(dir_raw) != TYPE_ARRAY:
+		return
+	var origin_nums: Array = origin_raw
+	var dir_nums: Array = dir_raw
+	if origin_nums.size() < 3 or dir_nums.size() < 3:
+		return
+	var origin := Vector3(float(origin_nums[0]), float(origin_nums[1]), float(origin_nums[2]))
+	var dir := Vector3(float(dir_nums[0]), float(dir_nums[1]), float(dir_nums[2]))
+	if not origin.is_finite() or not dir.is_finite() or dir.length_squared() < 0.0001:
+		return
+	dir = dir.normalized()
+	var length := clampf(float(row.get("n", 0.0)), 0.0, LASER_RANGE)
+	if length < 0.2:
+		return
+	var team := clampi(int(row.get("team", 0)), 0, 2)
+	var speed := maxf(float(row.get("s", 0.0)), 0.0)
+	var source: Node = null
+	var fighter = _fighter_named(str(row.get("who", "")))
+	if fighter != null and fighter.cart != null and is_instance_valid(fighter.cart):
+		source = fighter.cart
+		_play_cart_sfx(source, "laser")
+	_spawn_beam(origin, dir, length, TEAM_COLOR[team], source, speed)
+
+
+func _remember_beam(id: String) -> void:
+	if id == "":
+		return
+	var now := Time.get_ticks_msec()
+	_seen_beams[id] = now
+	if _seen_beams.size() <= 64:
+		return
+	var drop: Array[String] = []
+	for key in _seen_beams.keys():
+		if now - int(_seen_beams[key]) > 2000:
+			drop.append(str(key))
+	for key in drop:
+		_seen_beams.erase(key)
+
+
+# Follower bots are puppets. The leader's pose moves them, and mask 0
+# keeps that pose from fighting the local player's slide.
+func _puppet_shared_bots() -> void:
+	var follow := _shared_follow()
+	if follow == _puppet_follow:
+		return
+	_puppet_follow = follow
+	for fighter in _fighters:
+		if not bool(fighter.bot):
+			continue
+		var cart = fighter.cart
+		if cart == null or not is_instance_valid(cart):
+			continue
+		if follow:
+			fighter.party_remote = true
+			cart.party_remote = true
+			cart.play_driver = false
+			cart.collision_layer = 1
+			cart.collision_mask = 0
+		elif bool(fighter.party_remote):
+			fighter.party_remote = false
+			cart.party_remote = false
+			cart.collision_layer = 1
+			cart.collision_mask = 1
+
+
+func _sync_party_poses(delta: float) -> void:
+	if _party_plan.size() < 2 or not Account.has_method("announce_pose") or not Account.has_method("take_pose"):
+		return
+	_puppet_shared_bots()
+	_pose_send -= delta
+	if _pose_send <= 0.0:
+		_pose_send = 0.1
+		var rows: Array = []
+		if Account.has_method("stage_pose"):
+			_paint_resend += 1
+			var retry := _paint_resend >= 30
+			if retry:
+				_paint_resend = 0
+			_paint_force = retry
+			var local = _local()
+			if local != null and local.cart != null and is_instance_valid(local.cart):
+				var body: Node3D = local.cart
+				var quat := body.global_transform.basis.get_rotation_quaternion()
+				var posed: Dictionary = _stage_cart_pose(body, str(local.display_name), quat)
+				if not posed.is_empty():
+					rows.append(posed)
+			if _shared_lead():
+				var bot_slot := 0
+				var bot_count := 0
+				for bot in _fighters:
+					if bool(bot.bot) and bot.cart != null and is_instance_valid(bot.cart):
+						bot_count += 1
+				for bot in _fighters:
+					if not bool(bot.bot) or bot.cart == null or not is_instance_valid(bot.cart):
+						continue
+					var bot_body: Node3D = bot.cart
+					var bot_quat := bot_body.global_transform.basis.get_rotation_quaternion()
+					# One bot retries a missed picture per cycle. Changed paint still sends at once.
+					_paint_force = retry and bot_count > 0 and bot_slot == _paint_bot_cursor % bot_count
+					bot_slot += 1
+					var bot_row: Dictionary = _stage_cart_pose(bot_body, str(bot.display_name), bot_quat)
+					if not bot_row.is_empty():
+						rows.append(bot_row)
+				if retry and bot_count > 0:
+					_paint_bot_cursor = (_paint_bot_cursor + 1) % bot_count
+			_paint_force = false
+		if not rows.is_empty() and Account.has_method("flush_poses"):
+			Account.flush_poses(rows)
+	for fighter in _fighters:
+		if not bool(fighter.party_remote) or fighter.cart == null or not is_instance_valid(fighter.cart):
+			continue
+		var pose: Dictionary = Account.take_pose(str(fighter.display_name))
+		if pose.is_empty():
+			continue
+		var quat := Quaternion(float(pose.get("qx", 0.0)), float(pose.get("qy", 0.0)), float(pose.get("qz", 0.0)), float(pose.get("qw", 1.0)))
+		if quat.length_squared() < 0.5:
+			continue
+		var at := Vector3(float(pose.get("x", 0.0)), float(pose.get("y", 0.0)), float(pose.get("z", 0.0)))
+		# Bots ease toward the leader's sample so a 10Hz pose does not pop.
+		# A long gap is a respawn, so that one snaps.
+		if bool(fighter.bot):
+			var current_at: Vector3 = fighter.cart.global_position
+			if current_at.distance_squared_to(at) <= 36.0:
+				var blend := clampf(delta * 14.0, 0.0, 1.0)
+				at = current_at.lerp(at, blend)
+				var current_quat: Quaternion = fighter.cart.global_transform.basis.get_rotation_quaternion()
+				quat = current_quat.slerp(quat, blend)
+		# A rotation basis is scale 1. The cart scene is authored at 0.3,
+		# so writing the pose straight onto the body made the other cart huge.
+		var saved_scale: Vector3 = fighter.cart.scale
+		fighter.cart.global_transform = Transform3D(Basis(quat), at)
+		fighter.cart.scale = saved_scale
+		fighter.cart.velocity = Vector3.ZERO
+		if fighter.cart.has_method("show_remote_plant"):
+			fighter.cart.call("show_remote_plant", int(pose.get("dg", 0)) == 1, int(pose.get("pl", 0)) == 1, float(pose.get("dt", 0.0)))
+		var build = pose.get("build", null)
+		if build is Array:
+			var pieces: Array = build
+			if not (bool(fighter.bot) and pieces.is_empty()):
+				_apply_remote_build(fighter.cart, pieces, str(pose.get("build_id", "")), str(fighter.display_name))
+		var shell = pose.get("shell", null)
+		if shell is Array:
+			var shell_rows: Array = shell
+			if not (bool(fighter.bot) and shell_rows.is_empty()):
+				_apply_remote_shell(fighter.cart, shell_rows, str(pose.get("shell_id", "")), str(fighter.display_name))
+
+
+func _stage_cart_pose(cart: Node, who: String, quat: Quaternion) -> Dictionary:
+	if who == "" or not Account.has_method("stage_pose"):
+		return {}
+	# Hunt moves every cart. Packing the shape, and hashing its pictures, only
+	# happens when the shape changes. A slow retry still sends one full copy.
+	var slot := _paint_slot(who, "body")
+	var stamp := _shape_stamp(cart)
+	var send_body := _paint_force or int(_body_sent.get(slot, -1)) != stamp
+	var build: Array = []
+	var shell: Array = []
+	if send_body:
+		build = _pack_build(cart, who)
+		shell = _pack_shell(cart, who)
+		if not _pending_paints.is_empty() and Account.has_method("share_shape_paints"):
+			Account.share_shape_paints(who, _pending_paints, _pending_paint_keep)
+		if not _pending_shell.is_empty() and Account.has_method("share_shell_paints"):
+			Account.share_shell_paints(who, _pending_shell, _pending_shell_keep)
+		_body_sent[slot] = _shape_stamp(cart)
+	var posed := Account.stage_pose(who, cart.global_position, quat, build, shell, send_body)
+	_stamp_plant(posed, cart)
+	return posed
+
+
+func _mix_stamp(hash_value: int, piece: int) -> int:
+	return (hash_value * 16777619) ^ piece
+
+
+func _shape_stamp(cart: Node) -> int:
+	var hash_value := 17
+	if cart == null:
+		return hash_value
+	if bool(cart.get_meta("cart_paint_dirty", false)):
+		hash_value = _mix_stamp(hash_value, 88891)
+	var mount := cart.get_node_or_null("UGCMount") as Node3D
+	if mount == null:
+		return hash_value
+	for child in mount.get_children():
+		var kind := _piece_kind(child)
+		if kind == "" or not child is Node3D:
+			continue
+		var node := child as Node3D
+		hash_value = _mix_stamp(hash_value, kind.hash())
+		hash_value = _mix_stamp(hash_value, int(node.position.x * 100.0))
+		hash_value = _mix_stamp(hash_value, int(node.position.y * 100.0))
+		hash_value = _mix_stamp(hash_value, int(node.position.z * 100.0))
+		var axes := node.basis
+		hash_value = _mix_stamp(hash_value, int(axes.x.x * 100.0))
+		hash_value = _mix_stamp(hash_value, int(axes.x.y * 100.0))
+		hash_value = _mix_stamp(hash_value, int(axes.x.z * 100.0))
+		hash_value = _mix_stamp(hash_value, int(axes.y.x * 100.0))
+		hash_value = _mix_stamp(hash_value, int(axes.y.y * 100.0))
+		hash_value = _mix_stamp(hash_value, int(axes.y.z * 100.0))
+		hash_value = _mix_stamp(hash_value, int(axes.z.x * 100.0))
+		hash_value = _mix_stamp(hash_value, int(axes.z.y * 100.0))
+		hash_value = _mix_stamp(hash_value, int(axes.z.z * 100.0))
+		if kind != "ugc" and "span" in node:
+			hash_value = _mix_stamp(hash_value, int(float(node.span) * 100.0))
+		hash_value = _mix_corners(hash_value, node.get("corners"))
+		hash_value = _mix_numbers(hash_value, node.get("radii"))
+		hash_value = _mix_numbers(hash_value, node.get("face_lifts"))
+		hash_value = _mix_corners(hash_value, node.get("edge_offsets"))
+		if node.has_method("paint_dirty") and bool(node.call("paint_dirty")):
+			hash_value = _mix_stamp(hash_value, 99991)
+	return hash_value
+
+
+func _mix_corners(hash_value: int, value: Variant) -> int:
+	if not (value is PackedVector3Array):
+		return hash_value
+	var points := value as PackedVector3Array
+	for point in points:
+		hash_value = _mix_stamp(hash_value, int(point.x * 100.0))
+		hash_value = _mix_stamp(hash_value, int(point.y * 100.0))
+		hash_value = _mix_stamp(hash_value, int(point.z * 100.0))
+	return hash_value
+
+
+func _mix_numbers(hash_value: int, value: Variant) -> int:
+	if not (value is PackedFloat32Array):
+		return hash_value
+	var numbers := value as PackedFloat32Array
+	for number in numbers:
+		hash_value = _mix_stamp(hash_value, int(number * 100.0))
+	return hash_value
+
+
+func _stamp_plant(row: Dictionary, cart: Node) -> void:
+	if row.is_empty() or not cart.has_method("plant_net"):
+		return
+	var state = cart.call("plant_net")
+	if typeof(state) != TYPE_DICTIONARY:
+		return
+	var planted_state: Dictionary = state
+	for key in planted_state.keys():
+		row[key] = planted_state[key]
+
+
+func _paint_slot(owner: String, slot: String) -> String:
+	return "%s|%s" % [_queue_name_key(owner), slot]
+
+
+func _pack_build(cart: Node, owner: String) -> Array:
+	_pending_paints = []
+	_pending_paint_keep = []
+	var mount := cart.get_node_or_null("UGCMount") as Node3D
+	if mount == null:
+		return []
+	var pieces: Array = []
+	var index := 0
+	for child in mount.get_children():
+		var kind := _piece_kind(child)
+		if kind == "" or not child is Node3D:
+			continue
+		var node := child as Node3D
+		var row := {
+			"k": kind,
+			"p": [_pose_num(node.position.x), _pose_num(node.position.y), _pose_num(node.position.z)],
+			"m": _basis_numbers(node.basis),
+		}
+		if kind != "ugc" and "span" in node:
+			row["s"] = _pose_num(float(node.span))
+		_pack_vectors(row, "c", node.get("corners"))
+		_pack_floats(row, "r", node.get("radii"))
+		_pack_floats(row, "f", node.get("face_lifts"))
+		_pack_vectors(row, "e", node.get("edge_offsets"))
+		var sent_key := _paint_slot(owner, str(index))
+		var known := str(_paint_sent.get(sent_key, ""))
+		var dirty := node.has_method("paint_dirty") and bool(node.call("paint_dirty"))
+		if not dirty and known != "":
+			row["ph"] = known
+			_pending_paint_keep.append(index)
+		else:
+			var png := PackedByteArray()
+			if node.has_method("live_paint_png"):
+				var raw = node.call("live_paint_png")
+				if raw is PackedByteArray:
+					png = raw
+			if not png.is_empty():
+				var paint_hash := _bytes_key(png)
+				row["ph"] = paint_hash
+				_pending_paint_keep.append(index)
+				if _paint_force or known != paint_hash:
+					_pending_paints.append({
+						"i": index,
+						"h": paint_hash,
+						"b": Marshalls.raw_to_base64(png),
+					})
+					_paint_sent[sent_key] = paint_hash
+		pieces.append(row)
+		index += 1
+	return pieces
+
+
+# Body and wheel pictures live on the cart, not on the placed shapes.
+func _pack_shell(cart: Node, owner: String) -> Array:
+	_pending_shell = []
+	_pending_shell_keep = []
+	if cart == null or not ("surface_paint" in cart):
+		return []
+	var shell_dirty := bool(cart.get_meta("cart_paint_dirty", false))
+	if shell_dirty:
+		_CartPaint.bake(cart)
+		cart.set_meta("cart_paint_dirty", false)
+	var paint: Dictionary = cart.surface_paint
+	var shell: Array = []
+	for key in paint.keys():
+		var path := str(key)
+		var raw = paint[key]
+		if path == "" or not (raw is PackedByteArray):
+			continue
+		var png: PackedByteArray = raw
+		if png.is_empty():
+			continue
+		var sent_key := _paint_slot(owner, "shell:" + path)
+		var known := str(_paint_sent.get(sent_key, ""))
+		var paint_hash := known
+		if shell_dirty or known == "":
+			paint_hash = _bytes_key(png)
+		shell.append({"k": path, "h": paint_hash})
+		_pending_shell_keep.append(path)
+		if _paint_force or known != paint_hash:
+			_pending_shell.append({
+				"k": path,
+				"h": paint_hash,
+				"b": Marshalls.raw_to_base64(png),
+			})
+			_paint_sent[sent_key] = paint_hash
+	return shell
+
+
+func _apply_remote_shell(cart: Node, shell: Array, stamp: String, owner: String) -> void:
+	if shell.is_empty() or not ("surface_paint" in cart):
+		return
+	if stamp == "":
+		stamp = str(JSON.stringify(shell).hash())
+	if str(cart.get_meta("remote_shell", "")) == stamp:
+		return
+	if not Account.has_method("take_shell_paint"):
+		return
+	var paint := {}
+	var missing := false
+	for entry in shell:
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var path := str(entry.get("k", ""))
+		var hash := str(entry.get("h", ""))
+		if path == "" or hash == "":
+			continue
+		var bytes: PackedByteArray = Account.take_shell_paint(owner, path, hash)
+		if bytes.is_empty():
+			missing = true
+			continue
+		paint[path] = bytes
+	if missing:
+		return
+	_CartPaint.apply_snapshot(cart, {"paint": paint, "eraser": {}})
+	cart.set_meta("remote_shell", stamp)
+
+
+func _piece_kind(node: Node) -> String:
+	if node is EditableBox:
+		return "box"
+	if node is EditableTetra:
+		return "tri"
+	if node is EditableSphere:
+		return "sphere"
+	if node is UGCBox:
+		return "ugc"
+	return ""
+
+
+func _apply_remote_build(cart: Node, build: Array, stamp: String, owner: String) -> void:
+	if stamp == "":
+		stamp = str(JSON.stringify(build).hash())
+	if str(cart.get_meta("remote_build", "")) == stamp:
+		return
+	if not cart.has_method("ugc_mount"):
+		return
+	var mount: Node3D = cart.call("ugc_mount")
+	if mount == null:
+		return
+	for child in mount.get_children():
+		mount.remove_child(child)
+		child.free()
+	var index := 0
+	var missing := false
+	for piece in build:
+		if typeof(piece) != TYPE_DICTIONARY:
+			index += 1
+			continue
+		var item := _make_remote_piece(piece)
+		if item == null:
+			index += 1
+			continue
+		var hash := str(piece.get("ph", ""))
+		if hash != "" and Account.has_method("take_shape_paint"):
+			var bytes: PackedByteArray = Account.take_shape_paint(owner, index, hash)
+			if bytes.is_empty():
+				missing = true
+			elif item is EditablePrimitive:
+				(item as EditablePrimitive).paint_png = bytes
+			elif item.has_method("apply_sync_paint"):
+				item.call("apply_sync_paint", bytes)
+		mount.add_child(item)
+		var origin: Array = piece.get("p", [])
+		if origin.size() >= 3:
+			item.position = Vector3(float(origin[0]), float(origin[1]), float(origin[2]))
+		var axes: Array = piece.get("m", [])
+		if axes.size() >= 9:
+			item.basis = Basis(
+				Vector3(float(axes[0]), float(axes[1]), float(axes[2])),
+				Vector3(float(axes[3]), float(axes[4]), float(axes[5])),
+				Vector3(float(axes[6]), float(axes[7]), float(axes[8]))
+			)
+		index += 1
+	if not missing:
+		cart.set_meta("remote_build", stamp)
+
+
+func _make_remote_piece(piece: Dictionary) -> Node3D:
+	var kind := str(piece.get("k", ""))
+	var item: Node3D = null
+	if kind == "box":
+		item = EditableBox.new()
+	elif kind == "tri":
+		item = EditableTetra.new()
+	elif kind == "sphere":
+		item = EditableSphere.new()
+	elif kind == "ugc":
+		item = UGCBox.new()
+		(item as UGCBox).setup(Vector3(0.66, 0.66, 0.66))
+		return item
+	else:
+		return null
+	if piece.has("s"):
+		item.set("span", float(piece.get("s", 0.66)))
+	_unpack_vectors(item, "corners", piece.get("c", []))
+	_unpack_floats(item, "radii", piece.get("r", []))
+	_unpack_floats(item, "face_lifts", piece.get("f", []))
+	_unpack_vectors(item, "edge_offsets", piece.get("e", []))
+	return item
+
+
+func _pack_vectors(row: Dictionary, key: String, value: Variant) -> void:
+	if not (value is PackedVector3Array):
+		return
+	var points := value as PackedVector3Array
+	if points.is_empty():
+		return
+	var flat: Array = []
+	for point in points:
+		flat.append(_pose_num(point.x))
+		flat.append(_pose_num(point.y))
+		flat.append(_pose_num(point.z))
+	row[key] = flat
+
+
+func _pack_floats(row: Dictionary, key: String, value: Variant) -> void:
+	if not (value is PackedFloat32Array):
+		return
+	var numbers := value as PackedFloat32Array
+	if numbers.is_empty():
+		return
+	var flat: Array = []
+	for number in numbers:
+		flat.append(_pose_num(number))
+	row[key] = flat
+
+
+func _unpack_vectors(item: Node, property: String, flat: Variant) -> void:
+	if not (flat is Array) or not (property in item):
+		return
+	var numbers: Array = flat
+	if numbers.size() < 3:
+		return
+	var points := PackedVector3Array()
+	var index := 0
+	while index + 2 < numbers.size():
+		points.append(Vector3(float(numbers[index]), float(numbers[index + 1]), float(numbers[index + 2])))
+		index += 3
+	item.set(property, points)
+
+
+func _unpack_floats(item: Node, property: String, flat: Variant) -> void:
+	if not (flat is Array) or not (property in item):
+		return
+	var numbers: Array = flat
+	if numbers.is_empty():
+		return
+	var packed := PackedFloat32Array()
+	packed.resize(numbers.size())
+	for index in numbers.size():
+		packed[index] = float(numbers[index])
+	item.set(property, packed)
+
+
+func _basis_numbers(axes: Basis) -> Array:
+	return [
+		_pose_num(axes.x.x), _pose_num(axes.x.y), _pose_num(axes.x.z),
+		_pose_num(axes.y.x), _pose_num(axes.y.y), _pose_num(axes.y.z),
+		_pose_num(axes.z.x), _pose_num(axes.z.y), _pose_num(axes.z.z),
+	]
+
+
+func _bytes_key(png: PackedByteArray) -> String:
+	var ctx := HashingContext.new()
+	ctx.start(HashingContext.HASH_MD5)
+	ctx.update(png)
+	var digest := ctx.finish()
+	var text := ""
+	for index in digest.size():
+		text += "%02x" % int(digest[index])
+	return text
+
+
+func _pose_num(value: float) -> float:
+	return snappedf(value, 0.0001)
+
+
+func _spawn_position(scene: Node, marker: Node3D, lap: int, gather: bool = false) -> Vector3:
+	var spot := marker.global_position
+	if gather:
+		var angle := float(lap) * TAU / 9.0
+		spot += Vector3(cos(angle) * 8.0, 0.0, sin(angle) * 8.0)
+		if str(scene.name) == "The Caldera of Chicken Little":
+			var seated := _seat_on_top(scene, spot, marker.global_position.y)
+			if is_finite(seated.y):
+				return seated
+			return Vector3(spot.x, marker.global_position.y + 0.6, spot.z)
+	else:
+		spot += Vector3(float(lap) * 3.5, 0.0, 0.0)
 	var ground := _terrain_height(scene, spot)
 	# Deck markers sit above an empty or lower heightmap. Keep that height.
 	# Markers at the heightmap still drop onto the surface.
@@ -3445,6 +5831,9 @@ func rescue_lava_cart(cart: CharacterBody3D, delta: float) -> void:
 			break
 	if fighter == null or not bool(fighter.alive):
 		return
+	# The match leader resolves bot lava. A follower still resolves their own cart.
+	if bool(fighter.bot) and _shared_follow():
+		return
 	var grace := float(fighter.lava_grace)
 	if grace > 0.0:
 		fighter.lava_grace = maxf(grace - delta, 0.0)
@@ -3514,6 +5903,8 @@ func _lose_lava_life(fighter, cart: CharacterBody3D) -> void:
 	fighter.heart_fill = 0
 	if cart.has_method("flash_hit"):
 		cart.call("flash_hit")
+	if not _applying_remote:
+		_publish_hit(null, fighter, 1, 1, "heart")
 	if hearts <= 0:
 		fighter.alive = false
 		cart.drive_locked = true
@@ -4588,21 +6979,6 @@ func _build_hud() -> void:
 	_whistle.pressed.connect(_on_whistle_click)
 	_hud.add_child(_whistle)
 	_place_action_buttons(false)
-	_skip_wait = Button.new()
-	_skip_wait.focus_mode = Control.FOCUS_NONE
-	_skip_wait.text = "Skip Wait"
-	_use_game_font(_skip_wait)
-	_skip_wait.add_theme_font_size_override("font_size", 14)
-	_skip_wait.anchor_left = 0.0
-	_skip_wait.anchor_right = 0.0
-	_skip_wait.anchor_top = 0.0
-	_skip_wait.anchor_bottom = 0.0
-	_skip_wait.offset_left = 12.0
-	_skip_wait.offset_top = 12.0
-	_skip_wait.offset_right = 128.0
-	_skip_wait.offset_bottom = 44.0
-	_skip_wait.pressed.connect(debug_skip_wait)
-	_hud.add_child(_skip_wait)
 
 	_build_roster()
 	_build_corner()
@@ -4655,13 +7031,7 @@ func _build_roster() -> void:
 				icons.append(icon)
 			var name_label := _make_label(16, Color(0.94, 0.94, 0.92))
 			name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			var name_pad := MarginContainer.new()
-			name_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			name_pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			name_pad.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-			name_pad.add_theme_constant_override("margin_top", 10)
-			name_pad.add_child(name_label)
-			row.add_child(name_pad)
+			row.add_child(name_label)
 			fighter.name_label = name_label
 			fighter.heart_icons = icons
 
@@ -4912,8 +7282,6 @@ func _refresh_hud() -> void:
 			_subtitle.text = "%s  ·  %s" % [_subtitle.text, watched]
 	_refresh_objective(local)
 	_place_crosshair(local)
-	if _skip_wait:
-		_skip_wait.visible = _phase == PHASE_INTRO or _phase == PHASE_PLAN or _phase == PHASE_TO_HUNT
 	_refresh_roster()
 	_refresh_own_hearts(local)
 	_refresh_corner()
@@ -5122,7 +7490,7 @@ func _refresh_whistle(local) -> void:
 	if not show:
 		return
 	var cooling := float(local.whistle_cd) > 0.0
-	_whistle.disabled = not planted or cooling or not _hunter_in_laser_range(local)
+	_whistle.disabled = not planted or cooling
 
 
 func _on_whistle_click() -> void:
@@ -5225,8 +7593,7 @@ func _show_role_tag(local, aim: Vector2, aiming: bool) -> void:
 	if camera == null:
 		_role_tag.visible = false
 		return
-	var best = null
-	var best_dist: float = INF
+	var covered: Array = []
 	for fighter in _fighters:
 		if fighter == local or not bool(fighter.alive):
 			continue
@@ -5237,11 +7604,28 @@ func _show_role_tag(local, aim: Vector2, aiming: bool) -> void:
 			continue
 		if not _crosshair_covers(camera, aim, cart):
 			continue
-		var there: Vector3 = cart.global_position
+		covered.append(fighter)
+	if covered.is_empty():
+		_role_tag.visible = false
+		return
+	var origin: Vector3 = camera.project_ray_origin(aim)
+	var dir: Vector3 = camera.project_ray_normal(aim)
+	if dir.length_squared() < 0.0001:
+		_role_tag.visible = false
+		return
+	dir = dir.normalized()
+	# One camera ray. A wall, rock, floor, or other cart in front hides the name.
+	var sight := _sight_block(local, camera, origin, dir)
+	var best = null
+	var best_dist: float = INF
+	for seen in covered:
+		if seen.cart == null or not _sight_reaches(origin, dir, seen.cart, sight):
+			continue
+		var there: Vector3 = seen.cart.global_position
 		var dist: float = camera.global_position.distance_squared_to(there)
 		if dist < best_dist:
 			best_dist = dist
-			best = fighter
+			best = seen
 	if best == null:
 		_role_tag.visible = false
 		return
@@ -5295,6 +7679,28 @@ func _crosshair_covers(camera: Camera3D, aim: Vector2, cart: Node3D) -> bool:
 	return aim.x >= rect_min.x - pad and aim.x <= rect_max.x + pad and aim.y >= rect_min.y - pad and aim.y <= rect_max.y + pad
 
 
+# The local cart is excluded so the orbit camera can look past the player's own body.
+func _sight_block(local, camera: Camera3D, origin: Vector3, dir: Vector3) -> Dictionary:
+	var world := camera.get_world_3d()
+	if world == null:
+		return {}
+	var exclude: Array[RID] = []
+	if local != null and local.cart != null and is_instance_valid(local.cart):
+		_collect_rids(local.cart, exclude)
+	return _beam_block(world, origin, dir, 220.0, exclude)
+
+
+func _sight_reaches(origin: Vector3, dir: Vector3, cart: Node3D, block: Dictionary) -> bool:
+	var hit_dist := _beam_hits_cart(origin, dir, 220.0, cart)
+	if hit_dist < 0.0:
+		return false
+	if block.is_empty():
+		return true
+	if block.get("cart") == cart:
+		return true
+	return hit_dist <= float(block.get("distance", 0.0)) + 0.2
+
+
 func _overhead_point(cart: Node3D) -> Vector3:
 	var crown := cart.global_position + Vector3(0.0, 1.4, 0.0)
 	if cart.has_method("body_crown_local"):
@@ -5305,8 +7711,7 @@ func _overhead_point(cart: Node3D) -> Vector3:
 func _refresh_roster() -> void:
 	for fighter in _fighters:
 		if fighter.name_label and is_instance_valid(fighter.name_label):
-			var suffix := " (you)" if not fighter.bot else ""
-			fighter.name_label.text = "%s%s" % [fighter.display_name, suffix]
+			fighter.name_label.text = str(fighter.display_name)
 			fighter.name_label.modulate = Color(1, 1, 1) if fighter.alive else Color(0.5, 0.5, 0.5)
 		for index in fighter.heart_icons.size():
 			var icon = fighter.heart_icons[index]
@@ -5445,25 +7850,41 @@ func game_font() -> Font:
 	return _game_font
 
 
+func plain_font() -> Font:
+	return _plain_font
+
+
 # The default theme already stores a font on Label, Button, and the other
 # controls. A fallback font never replaces those entries, and a theme on the
 # root window does not cross the CanvasLayer, so Matcha Boom is written onto
 # the default theme itself. This runs in the game only. The editor keeps its font.
+const _MATCHA_FONT := preload("res://font/Matcha Boom.ttf")
+
+
 func _apply_game_font() -> void:
 	if Engine.is_editor_hint():
 		return
-	var loaded: FontFile = load("res://font/Matcha Boom.ttf") as FontFile
+	var loaded: FontFile = _MATCHA_FONT as FontFile
 	if loaded == null:
 		return
-	var font: FontFile = loaded
-	if not loaded.data.is_empty():
-		var copy := FontFile.new()
-		copy.data = loaded.data
-		font = copy
+	# A fresh FontFile built from raw bytes drops the import settings. On the
+	# web those bytes also fail to open, and every glyph comes from the fallback.
+	var font: FontFile = loaded.duplicate() as FontFile
+	if font == null:
+		font = loaded
+	font.allow_system_fallback = false
+	if OS.has_feature("web"):
+		# WebGL leaves a subpixel raster blank, so the theme font draws instead.
+		font.multichannel_signed_distance_field = true
+		font.generate_mipmaps = true
+		font.hinting = TextServer.HINTING_NONE
+		font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
 	var chain: Array[Font] = []
 	var standard: Font = ThemeDB.fallback_font
-	if standard != null:
+	if standard != null and standard != font:
 		chain.append(standard)
+		if _plain_font == null:
+			_plain_font = standard
 	font.fallbacks = chain
 	_game_font = font
 	ThemeDB.fallback_font = font
@@ -5544,6 +7965,8 @@ class Fighter:
 	var hide_mark := false
 	var hide_step := 0
 	var hide_wait := 0.0
+	var dress_step := 0
+	var party_remote := false
 	var hide_shots: Dictionary = {}
 	var ledge_pos := Vector3.ZERO
 	var has_ledge := false

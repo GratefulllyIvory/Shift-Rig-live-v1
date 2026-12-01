@@ -2,9 +2,12 @@ extends Node2D
 
 # Lobby and map music. This node is an autoload, so a scene change does not
 # stop the song. Browser playback does not honor a file loop, so the player
-# starts the same stream again when it ends.
+# starts the same stream again when it ends. The lobby player is forced onto
+# stream playback so the Lobby bus EQ runs in a web export.
 
 const LOBBY := "Lobby Music"
+const LOBBY_BUS := "Lobby"
+const LOBBY_PITCH := 1.12
 const MAP_TRACK := {
 	"The Caldera of Chicken Little": "Chicken Littles Rain Dance",
 	"The Silicon Underground": "Darkneon Revival",
@@ -22,6 +25,8 @@ func _ready() -> void:
 	for child in get_children():
 		if child is AudioStreamPlayer:
 			var player := child as AudioStreamPlayer
+			if player.name == LOBBY:
+				_use_lobby_bus(player)
 			player.finished.connect(_replay.bind(player))
 
 
@@ -55,6 +60,18 @@ func _input(event: InputEvent) -> void:
 	else:
 		return
 	_active.play()
+
+
+func _use_lobby_bus(player: AudioStreamPlayer) -> void:
+	player.pitch_scale = LOBBY_PITCH
+	# Sample playback is the web default and skips AudioEffect buses. Center
+	# mix writes a channel the browser stereo output does not play.
+	player.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
+	player.mix_target = AudioStreamPlayer.MIX_TARGET_STEREO
+	if AudioServer.get_bus_index(LOBBY_BUS) >= 0:
+		player.bus = LOBBY_BUS
+	else:
+		player.bus = "Master"
 
 
 func play_lobby() -> void:

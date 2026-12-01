@@ -37,6 +37,7 @@ position = Vector2(1567.75, 372.75)
 shape = SubResource("RectangleShape2D_7mycd")
 
 [node name="Start" type="Button" parent="." unique_id=661852447]
+visible = false
 offset_left = 785.0
 offset_top = 471.0
 offset_right = 1053.0

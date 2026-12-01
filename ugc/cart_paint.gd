@@ -87,6 +87,7 @@ static func paint_hit(hit: Dictionary, color: Color, radius: float, erase: bool,
 	if not _ensure(mesh_instance):
 		return false
 	_stamp(mesh_instance, hit.uv, radius, erase, color, aspect)
+	_mark_cart_dirty(mesh_instance)
 	return true
 
 
@@ -381,6 +382,7 @@ static func apply_image(mesh_instance: MeshInstance3D, source: Image) -> bool:
 	var shown: Material = mesh_instance.material_override
 	if shown is BaseMaterial3D:
 		_apply_alpha(shown as BaseMaterial3D, image)
+	_mark_cart_dirty(mesh_instance)
 	return true
 
 
@@ -1133,6 +1135,12 @@ static func retarget(mesh_instance: MeshInstance3D) -> void:
 		eraser = image.duplicate()
 	mesh_instance.set_meta("paint_albedo", albedo)
 	_prepare_mesh(mesh_instance, image, eraser)
+
+
+static func _mark_cart_dirty(mesh_instance: MeshInstance3D) -> void:
+	var cart := cart_of(mesh_instance)
+	if cart:
+		cart.set_meta("cart_paint_dirty", true)
 
 
 static func _skip_node(node: Node) -> bool:

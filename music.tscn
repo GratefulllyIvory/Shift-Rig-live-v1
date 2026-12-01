@@ -20,3 +20,6 @@ stream = ExtResource("4_lr66j")
 
 [node name="Lobby Music" type="AudioStreamPlayer" parent="." unique_id=562910179]
 stream = ExtResource("5_khlsn")
+pitch_scale = 1.12
+playback_type = 1
+bus = &"Lobby"

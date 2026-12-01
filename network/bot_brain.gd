@@ -32,6 +32,10 @@ const SKIRT_TIME := 1.6
 # with the body, so a cart on the next floor is not a target.
 const DECK_CHASE := 8.0
 const DECK_SHOT := 3.0
+# cos of about 53 degrees, then the cart's 55 degree climb. The steeper band
+# opens on the same cells that take a short ledge.
+const RAMP_FLOOR_Y := 0.604
+const RAMP_BRAVE_Y := 0.574
 
 var role := 0
 var home := Vector3.ZERO
@@ -133,6 +137,10 @@ func tick_round(delta: float, fighter, fighters: Array, hunting: bool) -> void:
 	var team := int(fighter.team)
 	if hunting and team != 1:
 		_arm_shots(fighter)
+	# The browser build cannot afford the ray, lava, and path search every frame.
+	if OS.has_feature("web"):
+		_tick_web(delta, fighter, fighters, hunting)
+		return
 	if team == 0:
 		_hunt_round(delta, fighter, fighters, hunting)
 	elif team == 1:
@@ -142,6 +150,89 @@ func tick_round(delta: float, fighter, fighters: Array, hunting: bool) -> void:
 
 
 # Spread the first bolt so the six fighters do not cast on the same frame.
+# Straight drive. No wall rays, no ledge grades, no cover building.
+func _tick_web(delta: float, fighter, fighters: Array, hunting: bool) -> void:
+	var team := int(fighter.team)
+	if team == 0:
+		_web_chase(fighter.cart, fighters, hunting, 1, 2)
+	elif team == 2 and bool(fighter.hunt_panic):
+		_web_chase(fighter.cart, fighters, hunting, 0, -1)
+	else:
+		_web_cover(delta, fighter, fighters)
+
+
+func _web_chase(cart, fighters: Array, hunting: bool, first: int, second: int) -> void:
+	if not hunting:
+		cart.drive_throttle = 0.0
+		cart.drive_steer = 0.0
+		return
+	var target = _nearest_role(cart, fighters, first, 220.0)
+	if target == null and second >= 0:
+		target = _nearest_role(cart, fighters, second, 220.0)
+	if target == null or target.cart == null:
+		_drive(cart, cart.global_position + _web_orbit(), 0.55, false)
+		return
+	_drive(cart, target.cart.global_position, 1.0, false)
+
+
+func _web_orbit() -> Vector3:
+	var angle := phase + float(Time.get_ticks_msec()) * 0.0002
+	return Vector3(cos(angle) * 24.0, 0.0, sin(angle) * 24.0)
+
+
+# One ground paint, then a straight drive to a plant spot. Panic is a shot,
+# handled by the match. No wall rays and no deck of copied props.
+func _web_cover(delta: float, fighter, fighters: Array) -> void:
+	var cart = fighter.cart
+	var planted := false
+	var digging := false
+	if cart.has_method("has_planted"):
+		planted = bool(cart.has_planted())
+	if cart.has_method("is_digging"):
+		digging = bool(cart.is_digging())
+	var fleeing: bool = bool(fighter.panicked)
+	if fleeing and not planted and not digging:
+		var hunter = _nearest_role(cart, fighters, 0, 400.0)
+		var gap := 100000.0
+		var away := Vector3(cos(phase), 0.0, sin(phase))
+		if hunter != null and hunter.cart != null:
+			var hunter_pos: Vector3 = hunter.cart.global_position
+			var cart_pos: Vector3 = cart.global_position
+			var flat := cart_pos - hunter_pos
+			flat.y = 0.0
+			gap = flat.length()
+			if flat.length_squared() > 0.01:
+				away = flat.normalized()
+		if gap < 48.0:
+			nest_set = false
+			_drive(cart, cart.global_position + away * 18.0, 1.0, false)
+			return
+		nest = cart.global_position
+		nest_set = true
+		roam += delta
+		cart.drive_throttle = 0.0
+		cart.drive_steer = 0.0
+		return
+	if planted or digging:
+		cart.drive_throttle = 0.0
+		cart.drive_steer = 0.0
+		nest = cart.global_position
+		nest_set = true
+		return
+	var here: Vector3 = cart.global_position
+	var spot: Vector3 = home + Vector3(cos(phase) * 18.0, 0.0, sin(phase) * 18.0)
+	var flat_gap := Vector2(here.x - spot.x, here.z - spot.z).length()
+	if flat_gap < 4.0:
+		nest = here
+		nest_set = true
+		roam += delta
+		cart.drive_throttle = 0.0
+		cart.drive_steer = 0.0
+		return
+	nest_set = false
+	_drive(cart, spot, 0.75, false)
+
+
 func _arm_shots(fighter) -> void:
 	if shots_armed:
 		return
@@ -1147,6 +1238,19 @@ func _height_step_ok(cart, from: Vector3, to: Vector3) -> bool:
 	return true
 
 
+# A face near 53 degrees is a ramp. A few cells also take a face up to 55 degrees.
+func _floor_face(cart, normal_y: float, spot: Vector3) -> bool:
+	if normal_y >= RAMP_FLOOR_Y:
+		return true
+	if normal_y < RAMP_BRAVE_Y:
+		return false
+	var session = _session(cart)
+	if session == null or not session.has_method("bot_cell_brave"):
+		return false
+	var reported = session.call("bot_cell_brave", spot)
+	return reported is bool and bool(reported)
+
+
 # Meters of this chord that stay clear of a wall. A ramp and another cart
 # stay open. One query covers the whole step.
 func _solid_clear(cart, from: Vector3, to: Vector3) -> float:
@@ -1171,9 +1275,9 @@ func _solid_clear(cart, from: Vector3, to: Vector3) -> float:
 	if collider is CharacterBody3D:
 		return span
 	var normal: Vector3 = hit.normal
-	if normal.y >= 0.64:
-		return span
 	var hit_pos: Vector3 = hit.position
+	if _floor_face(cart, normal.y, hit_pos):
+		return span
 	var along := Vector2(hit_pos.x - start.x, hit_pos.z - start.z).length()
 	return maxf(along - 1.5, 0.0)
 
@@ -1388,9 +1492,9 @@ func _wall_ahead(cart, forward: Vector3, reach: float = 8.0, close: float = 7.2)
 	if collider is CharacterBody3D:
 		return false
 	var normal: Vector3 = hit.normal
-	if normal.y >= 0.64:
-		return false
 	var hit_pos: Vector3 = hit.position
+	if _floor_face(cart, normal.y, hit_pos):
+		return false
 	return from.distance_to(hit_pos) < close
 
 

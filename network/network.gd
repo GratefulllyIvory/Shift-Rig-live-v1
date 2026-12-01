@@ -2,9 +2,9 @@ extends Node
 
 # Dedicated server and browser clients share this autoload.
 # Headless, a dedicated-server export, or `-- --server` listens on port 9080.
-# A web export, or `-- --client`, connects to ws://127.0.0.1:9080.
+# `-- --client` connects to ws://127.0.0.1:9080.
 # `-- --client=ws://host:9080` points at another machine.
-# Playing a scene in the editor stays offline.
+# Editor play and a web export stay offline and run the local match.
 
 const PORT := 9080
 const MAX_PLAYERS := 9
@@ -63,8 +63,8 @@ func _wants_server() -> bool:
 
 
 func _wants_client() -> bool:
-	if OS.has_feature("web"):
-		return true
+	# A published browser build has no server on this machine. It plays the
+	# local match. A real client still connects when the launch args ask it to.
 	for arg in OS.get_cmdline_user_args():
 		if arg == "--client" or arg.begins_with("--client="):
 			return true

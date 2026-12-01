@@ -70,6 +70,8 @@ var _texture: ImageTexture
 var _body: StaticBody3D
 var _shape: CollisionShape3D
 var _built := false
+var _paint_dirty := false
+var _sync_png := PackedByteArray()
 var _half := Vector3.ONE * 0.5
 var _handles: Array[Dictionary] = []
 var _handles_root: Node3D
@@ -327,11 +329,13 @@ func uv_on_face(face: int, local_point: Vector3) -> Vector2:
 func paint_at_uv(uv: Vector2, color: Color, radius: float, aspect: float = 0.75) -> void:
 	_use_paint_material()
 	_stamp(uv, radius, false, color, aspect)
+	_paint_dirty = true
 
 
 func erase_at_uv(uv: Vector2, radius: float, aspect: float = 0.75) -> void:
 	_use_paint_material()
 	_stamp(uv, radius, true, Color.WHITE, aspect)
+	_paint_dirty = true
 
 
 func apply_texture_to_face(source: Image, face: int) -> void:
@@ -343,6 +347,7 @@ func apply_texture_to_face(source: Image, face: int) -> void:
 	_use_paint_material()
 	_source_albedo = null
 	_paint_cell(source, cell)
+	_paint_dirty = true
 
 
 func apply_texture(source: Image) -> void:
@@ -354,6 +359,41 @@ func apply_texture(source: Image) -> void:
 		_blit_cell(source, cell, false)
 	if _texture != null and _image != null:
 		_texture.update(_image)
+	_paint_dirty = true
+
+
+func paint_dirty() -> bool:
+	return _paint_dirty or (_painted and _sync_png.is_empty())
+
+
+func live_paint_png() -> PackedByteArray:
+	if not _painted or _image == null:
+		return PackedByteArray()
+	if _paint_dirty or _sync_png.is_empty():
+		_sync_png = _image.save_png_to_buffer()
+		_paint_dirty = false
+	return _sync_png
+
+
+func apply_sync_paint(bytes: PackedByteArray) -> void:
+	if bytes.is_empty() or _image == null:
+		return
+	var loaded := Image.new()
+	if loaded.load_png_from_buffer(bytes) != OK:
+		return
+	if loaded.get_format() != Image.FORMAT_RGBA8:
+		loaded.convert(Image.FORMAT_RGBA8)
+	_image = loaded
+	_eraser_image = _image.duplicate()
+	if _texture == null:
+		_texture = ImageTexture.create_from_image(_image)
+	else:
+		_texture.set_image(_image)
+	if _material and _CartPaint.has_clear_alpha(_image):
+		_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_painted = true
+	_apply_display_material()
 
 
 func control_snapshot() -> Dictionary:

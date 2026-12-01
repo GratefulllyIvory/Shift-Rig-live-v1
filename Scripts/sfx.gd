@@ -14,9 +14,11 @@ const _WHISTLE := preload("res://musicandsfx/SFX/Whistle.wav")
 const _NEAR := 2.0
 const _FAR := 4.0
 const _LASER_FALLBACK := 48.0
-const _GAIN_DB := 5.0
+const _GAIN_DB := 0.0
 
 var _clicks: AudioStreamPlayer
+var _guest_motors: Array[Node] = []
+var _shot_at: Dictionary = {}
 
 
 func _ready() -> void:
@@ -24,7 +26,7 @@ func _ready() -> void:
 		return
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	var poly := AudioStreamPolyphonic.new()
-	poly.polyphony = 8
+	poly.polyphony = 2
 	_clicks = AudioStreamPlayer.new()
 	_clicks.name = "Button"
 	_clicks.stream = poly
@@ -73,8 +75,46 @@ func whistle(cart: Node) -> void:
 	_emit(cart, "whistle")
 
 
+func motor_slot(voice: Node, cart: Node) -> bool:
+	_prune_motors()
+	# The driven cart always keeps its motor. One other cart can be heard.
+	if cart != null and bool(cart.get("play_driver")):
+		return true
+	if _guest_motors.has(voice):
+		return true
+	if _guest_motors.size() >= 1:
+		return false
+	_guest_motors.append(voice)
+	return true
+
+
+func motor_release(voice: Node) -> void:
+	_guest_motors.erase(voice)
+
+
+func _prune_motors() -> void:
+	var live: Array[Node] = []
+	for node in _guest_motors:
+		if is_instance_valid(node):
+			live.append(node)
+	_guest_motors = live
+
+
+func _one_shot_ok(cart: Node, kind: String) -> bool:
+	if cart != null and bool(cart.get("play_driver")):
+		return true
+	var now := Time.get_ticks_msec()
+	var last := int(_shot_at.get(kind, 0))
+	if now - last < 280:
+		return false
+	_shot_at[kind] = now
+	return true
+
+
 func _emit(cart: Node, kind: String) -> void:
 	if cart == null or not is_instance_valid(cart):
+		return
+	if not _one_shot_ok(cart, kind):
 		return
 	attach(cart)
 	var voice := cart.get_node_or_null("CartVoice") as Voice
@@ -148,10 +188,10 @@ func _pitch() -> float:
 
 class Voice extends Node3D:
 	const UNIT := 24.0
-	const GAIN_DB := 5.0
+	const GAIN_DB := 0.0
 	const MOVE_ON := 0.8
 	const MOVE_OFF := 0.3
-	const VOICES := 16
+	const VOICES := 2
 
 	var _motor: AudioStreamPlayer3D
 	var _near: AudioStreamPlayer3D
@@ -175,7 +215,7 @@ class Voice extends Node3D:
 		var copied: Resource = motor.duplicate()
 		var clip := copied as AudioStreamMP3
 		if clip != null:
-			clip.loop = false
+			clip.loop = true
 		var motor_stream: AudioStream = clip if clip != null else motor
 		_motor = _player("Motor", motor_stream, near_reach)
 		_near = _player("Near", _poly(), near_reach)
@@ -201,20 +241,45 @@ class Voice extends Node3D:
 		var speed := _speed(delta)
 		var go: bool = speed >= (MOVE_OFF if _moving else MOVE_ON)
 		_moving = go
+		# Loop the same play while the cart is moving. Stopping lets this pass finish.
+		var allowed := false
 		if go:
+			allowed = _motor_ok()
+		else:
+			_release_motor()
+		_set_motor_loop(allowed)
+		if allowed:
 			_start_motor()
+		elif _motor.playing:
+			_motor.stop()
+			_motor_busy = false
+
+	func _set_motor_loop(on: bool) -> void:
+		var clip := _motor.stream as AudioStreamMP3
+		if clip != null:
+			clip.loop = on
+
+	func _motor_ok() -> bool:
+		var sfx := get_node_or_null("/root/Sfx")
+		if sfx == null or not sfx.has_method("motor_slot"):
+			return true
+		return bool(sfx.call("motor_slot", self, get_parent()))
+
+	func _release_motor() -> void:
+		var sfx := get_node_or_null("/root/Sfx")
+		if sfx != null and sfx.has_method("motor_release"):
+			sfx.call("motor_release", self)
 
 	func _start_motor() -> void:
 		if _motor == null or _motor_busy:
 			return
 		_motor_busy = true
+		_set_motor_loop(true)
 		_motor.pitch_scale = 1.0
 		_motor.play()
 
 	func _on_motor_finished() -> void:
 		_motor_busy = false
-		if _moving:
-			_start_motor()
 
 	func _try_emit(kind: String) -> bool:
 		var stream := _stream_for(kind)
@@ -259,7 +324,7 @@ class Voice extends Node3D:
 		player.max_distance = reach
 		player.unit_size = UNIT
 		player.volume_db = GAIN_DB
-		player.max_db = 3.0 + GAIN_DB
+		player.max_db = 3.0
 		player.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
 		player.doppler_tracking = AudioStreamPlayer3D.DOPPLER_TRACKING_DISABLED
 		player.emission_angle_enabled = false

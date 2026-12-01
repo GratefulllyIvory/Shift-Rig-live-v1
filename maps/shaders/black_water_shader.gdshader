@@ -65,6 +65,10 @@ group_uniforms;
 
 uniform sampler2D depth_texture : hint_depth_texture, repeat_disable, filter_nearest;
 uniform sampler2D screen_texture : hint_screen_texture, repeat_disable, filter_nearest;
+// Five glass wells. Left at zero, so the saved water is unchanged.
+uniform vec4 well_data[5];
+uniform vec3 well_color[5];
+uniform float well_glow = 0.0;
 
 varying vec3 v_vertex;
 varying float v_vertex_distance;
@@ -269,6 +273,22 @@ void fragment() {
 	float belly = mix(0.7, depth_fade, 0.22);
 	vec3 under = mix(neon_color, vec3(0.035, 0.035, 0.036), belly);
 	EMISSION = under * 0.55 + sparkle_color * spark;
+	if (well_glow > 0.001) {
+		vec3 pools = vec3(0.0);
+		float cover = 0.0;
+		for (int i = 0; i < 5; i++) {
+			vec4 data = well_data[i];
+			float radius = max(data.w, 0.001);
+			float dist = distance(v_vertex.xz, data.xz);
+			float pool = 1.0 - smoothstep(radius * 0.72, radius, dist);
+			float core = 1.0 - smoothstep(radius * 0.08, radius * 0.34, dist);
+			pools += well_color[i] * (pool * 0.9 + core * 0.7);
+			cover = max(cover, pool);
+		}
+		ALBEDO += pools * 0.16;
+		EMISSION += pools * well_glow;
+		ALPHA = mix(ALPHA, 1.0, cover);
+	}
 
 	if (light_scattering_enabled) {
 		vec3 ray_dir = normalize(mat3(INV_VIEW_MATRIX) * VIEW);

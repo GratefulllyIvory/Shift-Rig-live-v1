@@ -6,7 +6,7 @@ extends Node
 const PATH := "user://shift_rig_controls.json"
 
 const DEFAULT_VOLUME := 1.0
-const OUTPUT_BOOST_DB := 5.0
+const OUTPUT_BOOST_DB := 0.0
 
 var _volume := DEFAULT_VOLUME
 var _keys: Dictionary = {}
@@ -136,23 +136,54 @@ func _apply_volume() -> void:
 
 
 func _load() -> void:
+	_keys = _defaults()
 	if not FileAccess.file_exists(PATH):
 		return
 	var file := FileAccess.open(PATH, FileAccess.READ)
 	if file == null:
 		return
 	var parsed = JSON.parse_string(file.get_as_text())
+	file.close()
 	if not parsed is Dictionary:
 		return
 	var data: Dictionary = parsed
 	if data.has("volume"):
 		_volume = clampf(float(data["volume"]), 0.0, 1.0)
 	var saved = data.get("keys", {})
-	if saved is Dictionary:
-		var keys: Dictionary = saved
-		for id in _keys.keys():
-			if keys.has(id):
-				_keys[id] = int(keys[id])
+	if not (saved is Dictionary):
+		return
+	var saved_keys: Dictionary = saved
+	var used := {}
+	var repaired := {}
+	var changed := false
+	for id in _defaults().keys():
+		var fallback := int(_defaults()[id])
+		var code := fallback
+		if saved_keys.has(id):
+			code = int(saved_keys[id])
+		else:
+			changed = true
+		if code == KEY_NONE or code == KEY_ESCAPE or used.has(code):
+			code = fallback
+			changed = true
+		if code == KEY_NONE or code == KEY_ESCAPE or used.has(code):
+			code = _first_free_default(used)
+			changed = true
+		repaired[str(id)] = code
+		used[code] = true
+		if not saved_keys.has(id) or int(saved_keys[id]) != code:
+			changed = true
+	_keys = repaired
+	if changed:
+		_save()
+
+
+func _first_free_default(used: Dictionary) -> int:
+	for id in _defaults().keys():
+		var code := int(_defaults()[id])
+		if not used.has(code):
+			return code
+	return int(KEY_W)
 
 
 func _save() -> void:

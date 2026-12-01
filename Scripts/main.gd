@@ -18,6 +18,7 @@ var _capture := ""
 var _key_buttons: Dictionary = {}
 var _volume: HSlider
 var _option_note: Label
+var _recovery: Dictionary = {}
 
 
 func _ready() -> void:
@@ -31,6 +32,9 @@ func _ready() -> void:
 	_cover($login, "login", _login_pos)
 	_cover($Startarea, "start", START_POS)
 	_cover($options, "options", OPTIONS_POS)
+	if Account.present_accounts:
+		Account.present_accounts = false
+		_open_gate("menu")
 
 
 func _process(delta: float) -> void:
@@ -193,25 +197,35 @@ func _build_menu(column: VBoxContainer) -> void:
 
 
 func _build_login(column: VBoxContainer) -> void:
-	var username := _field("Username", false)
+	if Account.has_profile():
+		var who := Label.new()
+		who.text = "Signed in as %s" % Account.display_name()
+		who.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		who.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		who.add_theme_font_size_override("font_size", 20)
+		who.add_theme_color_override("font_color", UiSkin.CREAM)
+		column.add_child(who)
+	var username := _field("Username", false, true)
 	username.text = Account.last_user
-	var password := _field("Password", true)
+	var password := _field("Password", true, true)
 	column.add_child(username)
 	column.add_child(password)
 	_add_button(column, "Confirm", UiSkin.GREEN, func() -> void: _submit_login(username.text, password.text))
 	_add_button(column, "Create Account", UiSkin.BLUE, func() -> void: _open_gate("create"))
 	_add_button(column, "Reset Password", UiSkin.RED, func() -> void: _open_gate("reset"))
+	if Account.has_profile():
+		_add_button(column, "Sign Out", UiSkin.RED, _sign_out_to_menu)
 	_add_button(column, "Back", UiSkin.BLUE, _close_gate)
 	password.text_submitted.connect(func(_text: String) -> void: _submit_login(username.text, password.text))
 
 
 func _build_create(column: VBoxContainer) -> void:
-	var username := _field("Username", false)
-	var password := _field("Password", true)
+	var username := _field("Username", false, true)
+	var password := _field("Password", true, true)
 	var question := _question_picker(true)
-	var custom := _field("Write your recovery question", false)
+	var custom := _field("Write your recovery question", false, true)
 	custom.visible = false
-	var answer := _field("Recovery key", false)
+	var answer := _field("Recovery key", false, true)
 	question.item_selected.connect(func(index: int) -> void:
 		custom.visible = index == Account.questions().size()
 	)
@@ -228,7 +242,7 @@ func _build_create(column: VBoxContainer) -> void:
 
 
 func _build_reset(column: VBoxContainer) -> void:
-	var username := _field("Username", false)
+	var username := _field("Username", false, true)
 	username.text = Account.last_user
 	var caption := Label.new()
 	caption.text = "Recovery question"
@@ -241,14 +255,23 @@ func _build_reset(column: VBoxContainer) -> void:
 	prompt.custom_minimum_size = Vector2(560, 40)
 	prompt.add_theme_font_size_override("font_size", 20)
 	prompt.add_theme_color_override("font_color", UiSkin.CREAM)
-	var answer := _field("Recovery key", false)
-	var password := _field("New password", true)
+	var answer := _field("Recovery key", false, true)
+	var password := _field("New password", true, true)
 	var show_prompt := func() -> void:
-		var info: Dictionary = Account.recovery_prompt(username.text)
-		if not bool(info.get("found", false)):
-			prompt.text = "Enter your username to see your recovery question."
+		var wanted := username.text
+		var info: Dictionary = Account.recovery_prompt(wanted)
+		if bool(info.get("found", false)):
+			_recovery = info
+			prompt.text = str(info.get("text", ""))
 			return
-		prompt.text = str(info.get("text", ""))
+		_recovery = {}
+		prompt.text = "Enter your username to see your recovery question."
+		var remote: Dictionary = await Account.lookup_recovery(wanted)
+		if not is_instance_valid(username) or username.text != wanted:
+			return
+		if bool(remote.get("found", false)):
+			_recovery = remote
+			prompt.text = str(remote.get("text", ""))
 	username.text_changed.connect(func(_text: String) -> void: show_prompt.call())
 	username.focus_exited.connect(show_prompt)
 	column.add_child(username)
@@ -258,7 +281,9 @@ func _build_reset(column: VBoxContainer) -> void:
 	column.add_child(password)
 	show_prompt.call()
 	_add_button(column, "Confirm", UiSkin.GREEN, func() -> void:
-		var info: Dictionary = Account.recovery_prompt(username.text)
+		var info: Dictionary = _recovery
+		if not bool(info.get("found", false)):
+			info = Account.recovery_prompt(username.text)
 		var written := str(info.get("text", "")) if bool(info.get("custom", false)) else ""
 		_submit_reset(username.text, int(info.get("question", 0)), answer.text, password.text, written)
 	)
@@ -429,7 +454,11 @@ func _title(text: String) -> Label:
 
 
 func _submit_login(username: String, password: String) -> void:
-	var problem := Account.login(username, password)
+	if _error:
+		_error.text = "Checking that account..."
+	var problem := await Account.login_live(username, password)
+	if _error == null:
+		return
 	if problem != "":
 		_error.text = problem
 		return
@@ -437,7 +466,11 @@ func _submit_login(username: String, password: String) -> void:
 
 
 func _submit_create(username: String, password: String, question: int, answer: String, custom_question: String) -> void:
-	var problem := Account.create_account(username, password, question, answer, custom_question)
+	if _error:
+		_error.text = "Checking that account..."
+	var problem := await Account.create_live(username, password, question, answer, custom_question)
+	if _error == null:
+		return
 	if problem != "":
 		_error.text = problem
 		return
@@ -445,11 +478,22 @@ func _submit_create(username: String, password: String, question: int, answer: S
 
 
 func _submit_reset(username: String, question: int, answer: String, password: String, custom_question: String) -> void:
-	var problem := Account.reset_password(username, question, answer, password, custom_question)
+	if _error:
+		_error.text = "Checking that account..."
+	var problem := await Account.reset_live(username, question, answer, password, custom_question)
+	if _error == null:
+		return
 	if problem != "":
 		_error.text = problem
 		return
 	_enter_client()
+
+
+func _sign_out_to_menu() -> void:
+	if Match.is_queued():
+		Match.cancel_queue()
+	Account.sign_out()
+	_open_gate("menu")
 
 
 func _enter_as_guest() -> void:
@@ -473,12 +517,12 @@ func _close_gate() -> void:
 	_key_buttons.clear()
 
 
-func _field(placeholder: String, secret: bool) -> LineEdit:
+func _field(placeholder: String, secret: bool, plain: bool = false) -> LineEdit:
 	var field := LineEdit.new()
 	field.placeholder_text = placeholder
 	field.secret = secret
 	field.caret_blink = true
-	UiSkin.dress_line(field, UiSkin.pair(_field_i, false))
+	UiSkin.dress_line(field, UiSkin.pair(_field_i, false), plain)
 	_field_i += 1
 	return field
 

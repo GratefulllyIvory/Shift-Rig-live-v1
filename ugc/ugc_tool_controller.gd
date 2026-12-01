@@ -2,7 +2,6 @@ class_name UGCToolController
 extends Node
 
 const _CartPaint = preload("res://ugc/cart_paint.gd")
-const _CartBody = preload("res://ugc/cart_body.gd")
 const UiSkin = preload("res://Scripts/ui_skin.gd")
 const MODE_PLACE := 0
 const MODE_SHAPE := 1
@@ -12,8 +11,7 @@ const MODE_ERASE := 4
 const MODE_DELETE := 5
 const MODE_RESIZE := 6
 const MODE_MOVE := 7
-const MODE_BODY := 8
-const MODE_NAMES: PackedStringArray = ["Place", "Shape", "Copy", "Paint", "Erase", "Delete", "Resize", "Move", "Body"]
+const MODE_NAMES: PackedStringArray = ["Place", "Shape", "Copy", "Paint", "Erase", "Delete", "Resize", "Move"]
 const _BOX_SIZE := Vector3(0.66, 0.66, 0.66)
 const _TOUCH_GAP := 0.004
 const PLACE_BOX := 0
@@ -26,6 +24,7 @@ const _BRUSH_STEP := 2.0
 # World meters past the outer rubber. The circle is the same in every
 # horizontal direction.
 const _MOVE_PAST_EDGE := 0.10
+const _HIGHLIGHT_HOLD := 3.0
 
 @export var start_in_build_mode := false
 @export var keep_build_mode := false
@@ -42,13 +41,12 @@ var _clipboard: Image
 var _clipboard_name := ""
 var _selected: UGCBox
 var _selected_edit: EditablePrimitive
+var _highlight_left := 0.0
 var _pressing := false
 var _drag_box: UGCBox
 var _drag_edit: EditablePrimitive
-var _drag_body
 var _drag_node: Node3D
 var _move_lock_y := 0.0
-var _body
 var _drag_handle := -1
 var _drag_frames := 0
 var _brush_radius := 8.0
@@ -96,7 +94,6 @@ func _ready() -> void:
 			camera.look_at(aim_target, Vector3.UP)
 	set_build_mode(start_in_build_mode)
 	_set_mode(MODE_PLACE)
-	_prepare_seeker.call_deferred()
 
 
 func image_from_mesh(mesh_instance: MeshInstance3D) -> Image:
@@ -177,83 +174,17 @@ func set_build_mode(on: bool) -> void:
 	if not on:
 		_pressing = false
 		_end_pointer()
+		_dim_highlight()
 	_refresh_handles()
-	_apply_seeker_button()
 	_refresh_hint()
 
 
 func _set_mode(mode: int) -> void:
-	if mode == MODE_BODY and not _is_seeker():
-		mode = MODE_PLACE
 	_mode = clampi(mode, 0, MODE_NAMES.size() - 1)
 	for index in _mode_buttons.size():
 		_mode_buttons[index].set_pressed_no_signal(index == _mode)
 	_refresh_handles()
 	_refresh_hint()
-
-
-func _prepare_seeker() -> void:
-	_ensure_body()
-	_apply_seeker_button()
-	_refresh_handles()
-
-
-func _ensure_body() -> void:
-	var cart := _cart()
-	if cart == null or not _is_seeker():
-		if _body and is_instance_valid(_body):
-			_body.set_handles_visible(false)
-		return
-	if _body == null or not is_instance_valid(_body):
-		var existing := cart.get_node_or_null("CartBody")
-		_body = existing if existing else _CartBody.new()
-		if existing == null:
-			_body.name = "CartBody"
-			cart.add_child(_body)
-	if not _body.setup(cart):
-		_body.queue_free()
-		_body = null
-
-
-func _is_seeker() -> bool:
-	var cart := _cart()
-	return cart != null and int(cart.get("team")) == _CartBody.SEEKER_TEAM
-
-
-func _apply_seeker_button() -> void:
-	if _mode_buttons.size() <= MODE_BODY:
-		return
-	var button := _mode_buttons[MODE_BODY]
-	var seeker := _is_seeker()
-	button.visible = seeker
-	button.disabled = not _build_mode or not seeker
-
-
-func _begin_body(screen_position: Vector2) -> void:
-	_ensure_body()
-	if _body == null or not is_instance_valid(_body) or not _body.handles_visible():
-		_set_hint("Body handles are the seeker's tool.")
-		return
-	var camera := get_viewport().get_camera_3d()
-	if camera == null:
-		return
-	var picked: int = _body.pick_handle(camera.project_ray_origin(screen_position), camera.project_ray_normal(screen_position))
-	if picked < 0:
-		_set_hint("Drag a yellow corner or a point on the blue cross. The wheels stay put.")
-		return
-	_drag_body = _body
-	_drag_handle = picked
-	_drag_frames = 0
-
-
-func _remember_body() -> void:
-	if _gesture.has("body_points"):
-		return
-	_remember_cart()
-	if _body == null or not is_instance_valid(_body):
-		return
-	_gesture["body_node"] = _body
-	_gesture["body_points"] = _body.points_copy()
 
 
 func _begin_pointer(screen_position: Vector2) -> void:
@@ -274,8 +205,6 @@ func _begin_pointer(screen_position: Vector2) -> void:
 			_begin_resize(hit)
 		MODE_MOVE:
 			_begin_move(hit)
-		MODE_BODY:
-			_begin_body(screen_position)
 
 
 func _place_on_deck(hit: Dictionary) -> void:
@@ -574,6 +503,30 @@ func _is_cart_placement(node: Node) -> bool:
 	return false
 
 
+func _on_my_cart(node: Node) -> bool:
+	var cart := _cart()
+	if cart == null or node == null:
+		return false
+	var current := node
+	while current:
+		if current == cart:
+			return true
+		current = current.get_parent()
+	return false
+
+
+func _hit_other_cart(hit: Dictionary) -> bool:
+	if hit.is_empty():
+		return false
+	var mine := _cart()
+	var node := hit.collider as Node
+	while node:
+		if node.has_method("ugc_mount"):
+			return mine == null or node != mine
+		node = node.get_parent()
+	return false
+
+
 func _hit_is_protected(hit: Dictionary) -> bool:
 	if hit.is_empty():
 		return false
@@ -695,10 +648,6 @@ func _restore_action(entry: Dictionary) -> bool:
 		if mesh_instance and is_instance_valid(mesh_instance):
 			_CartPaint.apply_mesh_snapshot(mesh_instance, row.data)
 			restored = true
-	var body = entry.get("body_node")
-	if body and is_instance_valid(body) and entry.has("body_points"):
-		body.apply_points(entry.body_points, true)
-		restored = true
 	return restored
 
 
@@ -872,7 +821,7 @@ func _mount_vector(mount: Node3D, world_vector: Vector3) -> Vector3:
 
 func _begin_shape(screen_position: Vector2, hit: Dictionary) -> void:
 	var camera := get_viewport().get_camera_3d()
-	if camera and _selected_edit and is_instance_valid(_selected_edit):
+	if camera and _selected_edit and is_instance_valid(_selected_edit) and _is_cart_placement(_selected_edit):
 		var from := camera.project_ray_origin(screen_position)
 		var direction := camera.project_ray_normal(screen_position)
 		var picked := _selected_edit.pick_handle(from, direction)
@@ -882,7 +831,7 @@ func _begin_shape(screen_position: Vector2, hit: Dictionary) -> void:
 			_drag_handle = picked
 			_drag_frames = 0
 			return
-	if camera and _selected and is_instance_valid(_selected):
+	if camera and _selected and is_instance_valid(_selected) and _is_cart_placement(_selected):
 		var from_box := camera.project_ray_origin(screen_position)
 		var direction_box := camera.project_ray_normal(screen_position)
 		var picked_box := _selected.pick_handle(from_box, direction_box)
@@ -894,12 +843,18 @@ func _begin_shape(screen_position: Vector2, hit: Dictionary) -> void:
 			return
 	var edit := _edit_from_hit(hit)
 	if edit:
+		if not _is_cart_placement(edit):
+			_set_hint("Only your own shapes can be changed.")
+			return
 		_select(edit)
 		_set_hint(_shape_hint(edit))
 		return
 	var box := _ugc_from_hit(hit)
 	if box == null:
 		_set_hint("Click a shape, then drag a point.")
+		return
+	if not _is_cart_placement(box):
+		_set_hint("Only your own shapes can be changed.")
 		return
 	_select(box)
 	_set_hint("Yellow corners, orange edges, blue inner square.")
@@ -908,6 +863,7 @@ func _begin_shape(screen_position: Vector2, hit: Dictionary) -> void:
 func _drag_pointer(relative: Vector2) -> void:
 	var camera := get_viewport().get_camera_3d()
 	if _mode == MODE_SHAPE and _drag_edit != null and is_instance_valid(_drag_edit) and _drag_handle >= 0:
+		_hold_highlight()
 		if camera == null:
 			return
 		if _drag_frames == 0:
@@ -915,6 +871,7 @@ func _drag_pointer(relative: Vector2) -> void:
 		EditablePrimitive.drag_handle(camera, _drag_edit, _drag_handle, relative)
 		_drag_frames += 1
 	elif _mode == MODE_SHAPE and _drag_box != null and is_instance_valid(_drag_box) and _drag_handle >= 0:
+		_hold_highlight()
 		if camera == null:
 			return
 		var origin: Vector3 = _drag_box.global_transform * _drag_box.handle_position(_drag_handle)
@@ -928,6 +885,7 @@ func _drag_pointer(relative: Vector2) -> void:
 		_drag_frames += 1
 		_drag_box.commit(_drag_frames % 3 == 0)
 	elif _mode == MODE_RESIZE and _drag_node != null and is_instance_valid(_drag_node):
+		_hold_highlight()
 		if camera == null:
 			return
 		if _drag_frames == 0:
@@ -938,6 +896,7 @@ func _drag_pointer(relative: Vector2) -> void:
 		_sync_resize_handle()
 		_drag_frames += 1
 	elif _mode == MODE_MOVE and _drag_node != null and is_instance_valid(_drag_node):
+		_hold_highlight()
 		if camera == null:
 			return
 		if _drag_frames == 0:
@@ -945,13 +904,6 @@ func _drag_pointer(relative: Vector2) -> void:
 			_move_lock_y = _drag_node.position.y
 		_slide_on_cart(_drag_node, relative)
 		_drag_node.position.y = _move_lock_y
-		_drag_frames += 1
-	elif _mode == MODE_BODY and _drag_body != null and is_instance_valid(_drag_body) and _drag_handle >= 0:
-		if camera == null:
-			return
-		if _drag_frames == 0:
-			_remember_body()
-		_drag_body.drag(camera, _drag_handle, relative)
 		_drag_frames += 1
 	elif (_mode == MODE_PAINT or _mode == MODE_ERASE) and _pressing:
 		var hit := _physics_hit(get_viewport().get_mouse_position())
@@ -963,17 +915,14 @@ func _end_pointer() -> void:
 		_drag_box.commit(true)
 	if _drag_edit != null and is_instance_valid(_drag_edit):
 		_drag_edit.bake_paint()
-	if _drag_body != null and is_instance_valid(_drag_body) and _drag_frames > 0:
-		_drag_body.apply_points(_drag_body.points_copy(), true)
 	var cart := _cart()
 	if cart:
 		_CartPaint.bake(cart)
-	if (_mode == MODE_SHAPE or _mode == MODE_BODY or _mode == MODE_RESIZE or _mode == MODE_MOVE) and _drag_frames == 0:
+	if (_mode == MODE_SHAPE or _mode == MODE_RESIZE or _mode == MODE_MOVE) and _drag_frames == 0:
 		_gesture = {}
 	_commit_gesture()
 	_drag_box = null
 	_drag_edit = null
-	_drag_body = null
 	_drag_node = null
 	_drag_handle = -1
 
@@ -981,8 +930,8 @@ func _end_pointer() -> void:
 func _paint_hit(screen_position: Vector2, hit: Dictionary, erase: bool) -> void:
 	var edit := _edit_from_hit(hit)
 	if edit:
-		if _CartPaint.cart_of(edit) == null:
-			_set_hint("Only shapes on the cart can be painted.")
+		if not _is_cart_placement(edit):
+			_set_hint("Only your own shapes can be painted.")
 			return
 		var local_edit: Vector3 = edit.global_transform.affine_inverse() * hit.position
 		var edit_face := edit.nearest_face(local_edit)
@@ -998,10 +947,13 @@ func _paint_hit(screen_position: Vector2, hit: Dictionary, erase: bool) -> void:
 		return
 	var box := _ugc_from_hit(hit)
 	if box == null:
+		if _hit_other_cart(hit):
+			_set_hint("Only your own cart can be painted.")
+			return
 		_paint_cart(screen_position, hit, erase)
 		return
-	if _CartPaint.cart_of(box) == null:
-		_set_hint("Only shapes on the cart can be painted.")
+	if not _is_cart_placement(box):
+		_set_hint("Only your own shapes can be painted.")
 		return
 	var local_point: Vector3 = box.global_transform.affine_inverse() * hit.position
 	var face := box.nearest_face(local_point)
@@ -1079,8 +1031,8 @@ func _copy_or_paste(screen_position: Vector2, physics_hit: Dictionary) -> void:
 		_set_hint("Click the ground or an object.")
 		return
 	if _clipboard != null:
-		if _CartPaint.cart_of(target) == null:
-			_set_hint("Only shapes on the cart can be painted.")
+		if not _on_my_cart(target):
+			_set_hint("Only your own cart can be painted.")
 			return
 		_remember_branch(target)
 		var pasted := _CartPaint.apply_to_tree(target, _clipboard)
@@ -1439,11 +1391,45 @@ func _select(block: Node3D) -> void:
 		_selected_edit.set_highlighted(false)
 	_selected = block as UGCBox
 	_selected_edit = block as EditablePrimitive
-	if _selected:
-		_selected.set_highlighted(true)
-	if _selected_edit:
-		_selected_edit.set_highlighted(true)
+	if _build_mode and (_selected or _selected_edit):
+		if _selected:
+			_selected.set_highlighted(true)
+		if _selected_edit:
+			_selected_edit.set_highlighted(true)
+		_highlight_left = _HIGHLIGHT_HOLD
+	else:
+		_dim_highlight()
 	_refresh_handles()
+
+
+func _process(delta: float) -> void:
+	if _highlight_left <= 0.0:
+		return
+	if not _build_mode:
+		_dim_highlight()
+		return
+	_highlight_left = maxf(_highlight_left - delta, 0.0)
+	if _highlight_left <= 0.0:
+		_dim_highlight()
+
+
+func _hold_highlight() -> void:
+	if not _build_mode:
+		return
+	if _selected and is_instance_valid(_selected):
+		_selected.set_highlighted(true)
+	if _selected_edit and is_instance_valid(_selected_edit):
+		_selected_edit.set_highlighted(true)
+	if _selected or _selected_edit:
+		_highlight_left = _HIGHLIGHT_HOLD
+
+
+func _dim_highlight() -> void:
+	_highlight_left = 0.0
+	if _selected and is_instance_valid(_selected):
+		_selected.set_highlighted(false)
+	if _selected_edit and is_instance_valid(_selected_edit):
+		_selected_edit.set_highlighted(false)
 
 
 func _refresh_handles() -> void:
@@ -1457,8 +1443,6 @@ func _refresh_handles() -> void:
 		if node is EditablePrimitive:
 			var item := node as EditablePrimitive
 			item.set_handles_visible(_build_mode and _mode == MODE_SHAPE and item == _selected_edit)
-	if _body and is_instance_valid(_body):
-		_body.set_handles_visible(_build_mode and _mode == MODE_BODY and _is_seeker())
 	_sync_resize_handle()
 
 
@@ -1766,6 +1750,9 @@ func _begin_resize(hit: Dictionary) -> void:
 	if shape == null:
 		_set_hint("Click a shape. A green square shows that Resize has it.")
 		return
+	if not _is_cart_placement(shape):
+		_set_hint("Only your own shapes can be changed.")
+		return
 	_select(shape)
 	_drag_node = shape
 	_drag_frames = 0
@@ -1776,6 +1763,9 @@ func _begin_move(hit: Dictionary) -> void:
 	var shape := _shape_from_hit(hit)
 	if shape == null:
 		_set_hint("Click a shape, then drag it along the cart. Its height stays put.")
+		return
+	if not _is_cart_placement(shape):
+		_set_hint("Only your own shapes can be changed.")
 		return
 	_select(shape)
 	_drag_node = shape
@@ -2056,8 +2046,6 @@ func _refresh_hint() -> void:
 				_set_hint("The green square is Resize. Drag up to grow the shape upward from its bottom. Drag down to shrink it. The bottom stays on the cart.")
 			MODE_MOVE:
 				_set_hint("Drag the shape around the cart. It stays at its height and stops a little past the tires.")
-			MODE_BODY:
-				_set_hint("Drag a yellow corner or a point on the blue cross. The wheels stay put.")
 	_fit_dock.call_deferred()
 
 

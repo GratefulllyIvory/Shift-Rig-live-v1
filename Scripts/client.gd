@@ -2,7 +2,7 @@ extends Node2D
 
 const UiSkin = preload("res://Scripts/ui_skin.gd")
 
-const HELP_TEXT := "Queue For Normal Match counts for two minutes. When that time is up, bots fill the open seats and the round starts.\n\nCreate A Lobby when you want a match with friends. Pick the map and your team, then press Start Match. Each team holds three players. You can send bots to fill the seats that are still open. Invite friends by player name. Invites show under their name, newest at the bottom. Joining a normal or ranked queue leaves the custom lobby.\n\nRanked play needs an account. Results move you through the divisions: Junker, Rigger, Mechy, Former, and Tuner. Each division has tiers 3, 2, and 1.\n\nHiders win when at least one hider is still up at the end of the hunt. Hunters win when every hider is down. Ghosts win when every hunter is down.\n\nRanked matches also pay bonus Wrench Points, up to 3 for each player. Hiders earn 1 bonus point for every 2 whistles that count while they are planted during the hunt and a living hunter on the same floor is in range. Ghosts earn 1 bonus point for each heart they still have when the round ends, up to 3. A ghost who is down earns none. Hunters earn 1 bonus point for every ghost they kill.\n\nMost of all, have fun building and battling with your friends.\n— Team Ven"
+const HELP_TEXT := "Queue For Normal Match counts for two minutes. When that time is up, bots fill the open seats and the round starts. The map is an even roll between The Caldera, Silicon, and Nitro City.\n\nCreate A Lobby when you want a match with friends. A custom lobby needs an account, so friends can join you by your player name. Pick the map and your team, then press Start Match. A friend who accepts an invite takes the next open team, spread across Hunter, Hider, and Ghost. Each team holds three players. Bots stay off until you send them to fill the open seats. Invite friends by player name. Invites show under their name, newest at the bottom. Joining a normal or ranked queue leaves the custom lobby.\n\nRanked play needs an account. Results move you through the divisions: Junker, Rigger, Mechy, Former, and Tuner. Each division has tiers 3, 2, and 1.\n\nHiders win when at least one hider is still up at the end of the hunt. Hunters win when every hider is down. Ghosts win when every hunter is down.\n\nRanked matches also pay bonus Wrench Points, up to 3 for each player. Hiders earn 1 bonus point for every 2 whistles that count while they are planted during the hunt and a living hunter on the same floor is in range. Ghosts earn 1 bonus point for each heart they still have when the round ends, up to 3. A ghost who is down earns none. Hunters earn 1 bonus point for every ghost they kill.\n\nControls. W moves forward, S moves back, A steers left, and D steers right. The arrow keys orbit the camera, and the mouse wheel zooms it. Space is the action, and the center button does the same job. Hunters can turn during planning and stay parked until the hunt begins. They shoot with it during the hunt. Hiders plant with it, then panic once the plant sticks. Ghosts plant during planning and panic to come back out. After that first panic in the hunt, or if they never planted, they shoot. While you are down, Space cycles Swap Cam through your own team. T is Whistle, and the Whistle button does the same job. While planted during the hunt you can whistle for the sound. It counts toward bonus points when a living hunter on the same floor is in range. B opens Build. Keys 1 through 9 pick Place, Shape, Copy, Paint, Erase, Delete, Resize, Move, and Body. Left click uses the selected tool. Delete or Backspace removes the selected shape, and Ctrl+Z undoes the last build. Drive, camera, action, and whistle can be changed in Options. Mouse buttons stay on the mouse, and two actions cannot share one key.\n\nMost of all, have fun building and battling with your friends.\n— Team Ven"
 
 const MAP_LABELS: Array[String] = ["The Caldera", "Silicon", "Nitro City"]
 const TEAM_LABELS: Array[String] = ["Hunter", "Hider", "Ghost"]
@@ -12,6 +12,7 @@ var _search: LineEdit
 var _note_time := 0.0
 var _note_text := ""
 var _popup: CanvasLayer
+var _lobby_open := false
 var _invite_list: VBoxContainer
 var _invite_scroll: ScrollContainer
 var _invite_empty: Label
@@ -20,6 +21,11 @@ var _map_buttons: Array[Button] = []
 var _team_buttons: Array[Button] = []
 var _fill_button: Button
 var _empty_button: Button
+var _start_button: Button
+var _invite_button: Button
+var _invite_field: LineEdit
+var _lobby_blurb: Label
+var _status: Label
 
 
 func _ready() -> void:
@@ -38,12 +44,16 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	var pending := Match.take_notice()
+	if pending != "":
+		_show_note(pending)
 	_refresh_buttons()
+	if Account.consume_menu_dirty() or Account.poll_menu(delta):
+		_fill_invites()
+		_fill_board()
 	var label := $Queuetimerandcurnumplayerin as Label
-	if _note_time > 0.0:
-		_note_time -= delta
-		label.text = _note_text
-		return
+	if _lobby_open:
+		_paint_lobby_options()
 	if Match.queue_mode() == "lobby":
 		label.text = "Custom lobby"
 	elif Match.is_queued():
@@ -51,11 +61,46 @@ func _process(delta: float) -> void:
 		label.text = "%d:%02d  :  %d/9 players ready to rumble" % [int(whole / 60.0), whole % 60, Match.queue_players()]
 	else:
 		label.text = "QueueTimer : 0/9 players ready to rumble"
+	_paint_status(delta)
 
 
-func _on_debug_start() -> void:
-	_close_popup()
-	Match.debug_start_now()
+func _paint_status(delta: float) -> void:
+	if _status == null:
+		return
+	if _note_time > 0.0:
+		_note_time -= delta
+		_status.text = _note_text
+		return
+	var lead := ""
+	if Match.is_queued():
+		lead = str(Match.queue_leader())
+	var map_name := ""
+	if Match.has_method("queue_map_name"):
+		map_name = str(Match.queue_map_name())
+	var team_note := ""
+	if Match.queue_mode() == "lobby":
+		team_note = _team_note()
+	if lead != "" and (Match.queue_players() > 1 or lead != Account.display_name()):
+		_status.text = lead + " leads"
+		if map_name != "":
+			_status.text += "  :  " + map_name
+		if team_note != "":
+			_status.text += "  :  " + team_note
+	elif map_name != "":
+		_status.text = map_name
+		if team_note != "":
+			_status.text += "  :  " + team_note
+	elif team_note != "":
+		_status.text = team_note
+	else:
+		_status.text = ""
+
+
+func _team_note() -> String:
+	var team := Match.assigned_team()
+	if team < 0 or team >= TEAM_LABELS.size():
+		return ""
+	return "You are a %s" % TEAM_LABELS[team]
 
 
 func _on_normal() -> void:
@@ -77,22 +122,37 @@ func _on_ranked() -> void:
 	Match.start_queue("ranked")
 
 
+func _lobby_bound() -> bool:
+	if Match.queue_mode() == "lobby":
+		return true
+	return Account.has_method("in_party") and bool(Account.in_party())
+
+
 func _leave_custom_lobby() -> void:
-	if Match.queue_mode() != "lobby":
-		return
-	Match.cancel_queue()
-	_close_popup()
+	var close_after := _lobby_open
+	_lobby_open = false
+	if Match.queue_mode() == "lobby":
+		Match.cancel_queue()
+	if Account.has_method("release_party") and bool(Account.in_party()):
+		Account.release_party()
+	if close_after:
+		_close_popup()
 
 
 func _on_lobby_start() -> void:
+	if not Account.has_profile():
+		_show_note("Custom lobbies need an account")
+		_close_popup()
+		return
+	# The popup is closing because the match is starting. That is not a kick.
+	_lobby_open = false
 	_close_popup()
 	Match.start_lobby_match()
 
 
 func _on_lobby() -> void:
-	if Match.queue_mode() == "lobby":
-		Match.cancel_queue()
-		_close_popup()
+	if _lobby_bound():
+		_leave_custom_lobby()
 		return
 	_begin_lobby()
 
@@ -100,6 +160,16 @@ func _on_lobby() -> void:
 func _on_main() -> void:
 	_close_popup()
 	Match.cancel_queue()
+	if Account.has_method("release_party"):
+		Account.release_party()
+	get_tree().change_scene_to_file("res://main.tscn")
+
+
+func _on_sign_out() -> void:
+	_close_popup()
+	Match.cancel_queue()
+	Account.sign_out()
+	Account.present_accounts = true
 	get_tree().change_scene_to_file("res://main.tscn")
 
 
@@ -112,7 +182,7 @@ func _refresh_buttons() -> void:
 	var mode := Match.queue_mode()
 	$NormalMatch.text = "Cancel Queue" if mode == "normal" else "Queue For Normal Match"
 	$Button2.text = "Cancel Queue" if mode == "ranked" else "Queue for Ranked"
-	$Button3.text = "Cancel Queue" if mode == "lobby" else "Create A Lobby"
+	$Button3.text = "Leave Lobby" if _lobby_bound() else "Create A Lobby"
 	$Button4.text = "Back to Main Menu"
 
 
@@ -163,13 +233,13 @@ func _layout() -> void:
 	add_child(info)
 	var name_label := $playername as Label
 	name_label.reparent(info)
-	name_label.position = Vector2(36, 28)
+	name_label.position = Vector2(36, 43)
 	name_label.size = Vector2(448, 42)
 	name_label.add_theme_font_size_override("font_size", 26)
 	name_label.add_theme_color_override("font_color", UiSkin.INK)
 	var rank_label := $playerrank as Label
 	rank_label.reparent(info)
-	rank_label.position = Vector2(36, 76)
+	rank_label.position = Vector2(36, 91)
 	rank_label.size = Vector2(448, 36)
 	rank_label.add_theme_font_size_override("font_size", 20)
 	rank_label.add_theme_color_override("font_color", UiSkin.INK)
@@ -182,13 +252,25 @@ func _layout() -> void:
 
 	_build_invite_log()
 
+	var garage_top := 400.0
+	var garage_height := 640.0
+	if Account.has_profile():
+		var sign_out := Button.new()
+		sign_out.text = "Sign Out"
+		sign_out.position = Vector2(40, 400)
+		sign_out.size = Vector2(520, 76)
+		UiSkin.dress_button(sign_out, UiSkin.RED, Vector2(520, 76), 22)
+		sign_out.pressed.connect(_on_sign_out)
+		add_child(sign_out)
+		garage_top = 488.0
+		garage_height = 552.0
 	var garage := TextureRect.new()
 	garage.texture = UiSkin.BIG
 	garage.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	garage.stretch_mode = TextureRect.STRETCH_SCALE
 	garage.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	garage.position = Vector2(40, 400)
-	garage.size = Vector2(520, 640)
+	garage.position = Vector2(40, garage_top)
+	garage.size = Vector2(520, garage_height)
 	add_child(garage)
 	var soon := $Label as Label
 	soon.reparent(garage)
@@ -205,15 +287,19 @@ func _layout() -> void:
 	var timer_label := $Queuetimerandcurnumplayerin as Label
 	timer_label.position = Vector2(620, 40)
 	timer_label.size = Vector2(640, 44)
+	timer_label.clip_text = true
 	timer_label.add_theme_font_size_override("font_size", 22)
 	timer_label.add_theme_color_override("font_color", UiSkin.CREAM)
-
-	var start_now := Button.new()
-	start_now.text = "Start Match"
-	UiSkin.dress_button(start_now, UiSkin.GREEN, Vector2(300, 64), 18)
-	start_now.position = Vector2(620, 96)
-	start_now.pressed.connect(_on_debug_start)
-	add_child(start_now)
+	# Notices sit in the old debug Start Match slot, two lines under the timer.
+	_status = Label.new()
+	_status.position = Vector2(620, 96)
+	_status.size = Vector2(640, 64)
+	_status.clip_text = true
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_status.add_theme_font_size_override("font_size", 20)
+	_status.add_theme_color_override("font_color", UiSkin.CREAM)
+	add_child(_status)
 
 	_place_queue($NormalMatch, UiSkin.GREEN, 190.0)
 	_place_queue($Button2, UiSkin.RED, 328.0)
@@ -391,7 +477,9 @@ func _invite_row(index: int, from_name: String) -> Control:
 func _accept_invite(from_name: String) -> void:
 	Account.drop_invite(from_name)
 	_fill_invites()
-	_begin_lobby()
+	var note := Account.join_party(from_name)
+	if note != "":
+		_show_note(note)
 
 
 func _decline_invite(from_name: String) -> void:
@@ -419,34 +507,64 @@ func _open_help() -> void:
 	column.add_child(_popup_button("Back", UiSkin.GREEN, _close_popup))
 
 
+func _open_account_note() -> void:
+	_close_popup()
+	_popup = _dim_layer()
+	var panel := _popup_panel(Vector2(760, 320))
+	var column := panel.get_child(0) as VBoxContainer
+	column.add_child(_popup_title("Custom Lobby"))
+	var body := Label.new()
+	body.text = "Custom lobbies need an account so friends can join you by player name."
+	body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	body.custom_minimum_size = Vector2(640, 0)
+	body.add_theme_font_size_override("font_size", 22)
+	body.add_theme_color_override("font_color", UiSkin.CREAM)
+	column.add_child(body)
+	column.add_child(_popup_button("Back", UiSkin.GREEN, _close_popup))
+
+
 func _begin_lobby() -> void:
+	if not Account.has_profile():
+		_show_note("Custom lobbies need an account")
+		_open_account_note()
+		return
 	if Match.lobby_map() == "":
 		Match.set_lobby_map(str(Match.MAP_PATHS[0]))
 	if Match.queue_mode() != "lobby":
 		if Match.is_queued():
 			Match.cancel_queue()
 		Match.start_queue("lobby")
+	if Match.queue_mode() != "lobby":
+		if Match.is_queued():
+			_show_note("The party leader already started a queue.")
+		return
 	_open_lobby_popup()
 
 
 func _open_lobby_popup() -> void:
+	_lobby_open = false
 	_close_popup()
 	_map_buttons.clear()
 	_team_buttons.clear()
 	_fill_button = null
 	_empty_button = null
+	_start_button = null
+	_invite_button = null
+	_invite_field = null
+	_lobby_blurb = null
 	_popup = _dim_layer()
 	var panel := _popup_panel(Vector2(820, 1040))
 	var column := panel.get_child(0) as VBoxContainer
 	column.add_child(_popup_title("Custom Lobby"))
-	var blurb := Label.new()
-	blurb.text = "Pick the map and your team. Each team holds three. Invite a friend by player name, then press Start Match."
-	blurb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	blurb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	blurb.custom_minimum_size = Vector2(680, 0)
-	blurb.add_theme_font_size_override("font_size", 20)
-	blurb.add_theme_color_override("font_color", UiSkin.CREAM)
-	column.add_child(blurb)
+	_lobby_blurb = Label.new()
+	_lobby_blurb.text = "Pick the map and your team. Friends who accept an invite take the next open team, spread across the three teams. Bots stay off until you turn them on."
+	_lobby_blurb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_lobby_blurb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_lobby_blurb.custom_minimum_size = Vector2(680, 0)
+	_lobby_blurb.add_theme_font_size_override("font_size", 20)
+	_lobby_blurb.add_theme_color_override("font_color", UiSkin.CREAM)
+	column.add_child(_lobby_blurb)
 	var scroll := ScrollContainer.new()
 	scroll.custom_minimum_size = Vector2(680, 500)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -475,13 +593,13 @@ func _open_lobby_popup() -> void:
 	option += 1
 	_empty_button = _popup_button("Leave Open Seats Empty", UiSkin.cycle(option), _set_lobby_bots.bind(false), Vector2(640, 56), 18)
 	options.add_child(_empty_button)
-	_paint_lobby_options()
-	var field := LineEdit.new()
-	field.placeholder_text = "Player name"
-	UiSkin.dress_line(field, UiSkin.BLUE)
-	field.custom_minimum_size = Vector2(640, 64)
-	column.add_child(field)
-	column.add_child(_popup_button("Invite", UiSkin.GREEN, func() -> void: _send_invite(field.text)))
+	_invite_field = LineEdit.new()
+	_invite_field.placeholder_text = "Player name"
+	UiSkin.dress_line(_invite_field, UiSkin.BLUE, true)
+	_invite_field.custom_minimum_size = Vector2(640, 64)
+	column.add_child(_invite_field)
+	_invite_button = _popup_button("Invite", UiSkin.GREEN, func() -> void: _send_invite(_invite_field.text))
+	column.add_child(_invite_button)
 	_lobby_note = Label.new()
 	_lobby_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_lobby_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -489,8 +607,11 @@ func _open_lobby_popup() -> void:
 	_lobby_note.add_theme_font_size_override("font_size", 18)
 	_lobby_note.add_theme_color_override("font_color", Color(1.0, 0.45, 0.38))
 	column.add_child(_lobby_note)
-	column.add_child(_popup_button("Start Match", UiSkin.RED, _on_lobby_start))
+	_start_button = _popup_button("Start Match", UiSkin.RED, _on_lobby_start)
+	column.add_child(_start_button)
 	column.add_child(_popup_button("Close", UiSkin.BLUE, _close_popup))
+	_paint_lobby_options()
+	_lobby_open = true
 
 
 func _pick_lobby_map(path: String) -> void:
@@ -501,6 +622,11 @@ func _pick_lobby_map(path: String) -> void:
 
 
 func _pick_lobby_team(team: int) -> void:
+	if not Match.i_choose_lobby():
+		if _lobby_note != null:
+			_lobby_note.add_theme_color_override("font_color", Color(1.0, 0.45, 0.38))
+			_lobby_note.text = "The party leader assigns teams."
+		return
 	if not Match.set_lobby_team(team):
 		if _lobby_note != null:
 			_lobby_note.add_theme_color_override("font_color", Color(1.0, 0.45, 0.38))
@@ -515,6 +641,7 @@ func _set_lobby_bots(on: bool) -> void:
 
 
 func _paint_lobby_options() -> void:
+	var choosing := Match.i_choose_lobby()
 	var chosen := Match.lobby_map()
 	var paths: PackedStringArray = Match.MAP_PATHS
 	for index in _map_buttons.size():
@@ -522,7 +649,10 @@ func _paint_lobby_options() -> void:
 		if index < paths.size() and str(paths[index]) == chosen:
 			title += "  •"
 		_map_buttons[index].text = title
-	var mine := Match.lobby_team()
+		_map_buttons[index].disabled = not choosing
+	var mine := Match.assigned_team()
+	if mine < 0:
+		mine = Match.lobby_team()
 	for index in _team_buttons.size():
 		var count := Match.lobby_seat_count(index)
 		var title: String = "%s  %d/3" % [str(TEAM_LABELS[index]), count]
@@ -531,17 +661,31 @@ func _paint_lobby_options() -> void:
 		_team_buttons[index].text = title
 		var humans := Match.lobby_team_count(index)
 		var full: bool = humans >= 3 and index != mine
-		_team_buttons[index].disabled = full
+		_team_buttons[index].disabled = not choosing or full
 	if _fill_button != null:
 		var fill_title := "Bots Fill Open Seats"
 		if Match.lobby_bots():
 			fill_title += "  •"
 		_fill_button.text = fill_title
+		_fill_button.disabled = not choosing
 	if _empty_button != null:
 		var empty_title := "Leave Open Seats Empty"
 		if not Match.lobby_bots():
 			empty_title += "  •"
 		_empty_button.text = empty_title
+		_empty_button.disabled = not choosing
+	if _start_button != null:
+		_start_button.disabled = not choosing
+	if _invite_button != null:
+		_invite_button.disabled = not choosing
+	if _invite_field != null:
+		_invite_field.editable = choosing
+	if _lobby_blurb != null and not choosing:
+		var team := Match.assigned_team()
+		if team >= 0 and team < TEAM_LABELS.size():
+			_lobby_blurb.text = "You are a %s. The party leader starts the match." % TEAM_LABELS[team]
+		else:
+			_lobby_blurb.text = "Waiting for a team. The party leader starts the match."
 
 
 func _send_invite(raw: String) -> void:
@@ -602,11 +746,19 @@ func _popup_button(text: String, texture: Texture2D, callback: Callable, min_siz
 
 
 func _close_popup() -> void:
+	var kick_lobby := _lobby_open
+	_lobby_open = false
 	_lobby_note = null
 	_map_buttons.clear()
 	_team_buttons.clear()
 	_fill_button = null
 	_empty_button = null
+	_start_button = null
+	_invite_button = null
+	_invite_field = null
+	_lobby_blurb = null
 	if _popup != null and is_instance_valid(_popup):
 		_popup.queue_free()
 	_popup = null
+	if kick_lobby and Match.queue_mode() == "lobby":
+		Match.cancel_queue()

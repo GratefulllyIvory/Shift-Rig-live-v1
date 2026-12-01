@@ -29,6 +29,7 @@ var _handle_mesh: SphereMesh
 var _built := false
 var _suspend := false
 var _show_handles := false
+var _paint_dirty := false
 
 var _verts := PackedVector3Array()
 var _normals := PackedVector3Array()
@@ -243,11 +244,13 @@ func uv_on_face(face: int, local_point: Vector3) -> Vector2:
 func paint_at_uv(uv: Vector2, color: Color, radius: float, aspect: float = 0.75) -> void:
 	_use_paint_material()
 	_stamp(uv, radius, false, color, aspect)
+	_paint_dirty = true
 
 
 func erase_at_uv(uv: Vector2, radius: float, aspect: float = 0.75) -> void:
 	_use_paint_material()
 	_stamp(uv, radius, true, Color.WHITE, aspect)
+	_paint_dirty = true
 
 
 func apply_texture_to_face(source: Image, face: int) -> void:
@@ -256,6 +259,7 @@ func apply_texture_to_face(source: Image, face: int) -> void:
 	_use_paint_material()
 	_source_albedo = null
 	_paint_cell(source, _tri_cell[face])
+	_paint_dirty = true
 	_store_paint_png()
 
 
@@ -274,6 +278,7 @@ func apply_texture(source: Image) -> void:
 			_material.cull_mode = BaseMaterial3D.CULL_DISABLED
 		else:
 			_material.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+	_paint_dirty = true
 	_store_paint_png()
 
 
@@ -291,6 +296,21 @@ func bake_paint() -> void:
 		paint_png = _image.save_png_to_buffer()
 	if _eraser_image:
 		eraser_png = _eraser_image.save_png_to_buffer()
+	_paint_dirty = false
+
+
+func paint_dirty() -> bool:
+	return _paint_dirty or (_painted and paint_png.is_empty())
+
+
+# Play mode leaves paint_png stale. Pack the live image once per change.
+func live_paint_png() -> PackedByteArray:
+	if not _painted or _image == null:
+		return PackedByteArray()
+	if _paint_dirty or paint_png.is_empty():
+		paint_png = _image.save_png_to_buffer()
+		_paint_dirty = false
+	return paint_png
 
 
 # Play pastes only need the GPU texture. PNG is for the editor save and for
@@ -1584,9 +1604,10 @@ func _ensure_image() -> void:
 		return
 	_capture_authored()
 	var seeded: Image = null
-	if _image == null and _authored == null:
+	if _image == null and _authored == null and paint_png.is_empty():
 		seeded = _CartPaint.embedded_albedo_on(self)
 	_image = Image.create(TEX, TEX, false, Image.FORMAT_RGBA8)
+	var loaded_paint := false
 	if seeded == null:
 		if paint_png.is_empty():
 			_paint_base()
@@ -1596,6 +1617,8 @@ func _ensure_image() -> void:
 				_image = loaded
 				if _image.get_format() != Image.FORMAT_RGBA8:
 					_image.convert(Image.FORMAT_RGBA8)
+				loaded_paint = true
+				_painted = true
 			else:
 				_paint_base()
 	if seeded:
@@ -1621,6 +1644,8 @@ func _ensure_image() -> void:
 		_material.albedo_texture = _texture
 	if _material:
 		_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+		if loaded_paint and _CartPaint.has_clear_alpha(_image):
+			_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	if seeded != null and _authored == null:
 		_source_albedo = seeded
 		for cell in _face_count():

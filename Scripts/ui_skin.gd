@@ -78,7 +78,7 @@ static func dress_button(button: Button, texture: Texture2D, min_size: Vector2 =
 	_center_pivot(button)
 
 
-static func dress_line(field: LineEdit, texture: Texture2D) -> void:
+static func dress_line(field: LineEdit, texture: Texture2D, plain: bool = false) -> void:
 	var box := long_style(texture)
 	field.add_theme_stylebox_override("normal", box)
 	field.add_theme_stylebox_override("focus", box)
@@ -89,6 +89,12 @@ static func dress_line(field: LineEdit, texture: Texture2D) -> void:
 	field.add_theme_color_override("font_placeholder_color", Color(0.12, 0.12, 0.12, 0.62))
 	field.add_theme_color_override("caret_color", INK)
 	field.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	if plain:
+		var readable := _plain_font()
+		if readable != null:
+			field.add_theme_font_override("font", readable)
+			field.add_theme_font_override("font_placeholder", readable)
+			field.add_theme_font_size_override("font_placeholder_size", 22)
 
 
 static func dress_option(picker: OptionButton, texture: Texture2D) -> void:
@@ -112,6 +118,16 @@ static func full_backdrop() -> TextureRect:
 	backdrop.stretch_mode = TextureRect.STRETCH_SCALE
 	backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
 	return backdrop
+
+
+static func _plain_font() -> Font:
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree == null:
+		return null
+	var match := tree.root.get_node_or_null("Match")
+	if match == null or not match.has_method("plain_font"):
+		return null
+	return match.call("plain_font") as Font
 
 
 static func _center_pivot(control: Control) -> void:

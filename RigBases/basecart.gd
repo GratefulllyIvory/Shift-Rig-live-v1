@@ -31,6 +31,8 @@ var owner_id := 0
 var team := 0
 var play_driver := true
 var drive_locked := false
+var party_remote := false
+var park_throttle := false
 var drive_throttle := 0.0
 var drive_steer := 0.0
 var net_speed := 0.0
@@ -49,6 +51,10 @@ var _visual_rest_rotation := Vector3.ZERO
 var _digging := false
 var _dug := false
 var _planted := false
+var _remote_plant_on := false
+var _remote_plant_blend := 0.0
+var _remote_plant_target := 0.0
+var _remote_plant_settled := false
 var _dig_time := 0.0
 var _dig_drop := 0.0
 var _platform_drop := 0.0
@@ -192,6 +198,7 @@ func _process(delta: float) -> void:
 		_fit_editor_camera_scale()
 		return
 	_tick_dig(delta)
+	_tick_remote_plant(delta)
 	_tick_hit_flash(delta)
 	if not _in_match() or is_multiplayer_authority():
 		return
@@ -207,6 +214,11 @@ func _process(delta: float) -> void:
 
 func _physics_process(delta: float) -> void:
 	if Engine.is_editor_hint():
+		return
+	if party_remote:
+		velocity = Vector3.ZERO
+		if _drive_camera != null and is_instance_valid(_drive_camera) and _drive_camera.current:
+			_place_drive_camera()
 		return
 	if _holding_plant and _panic_left <= 0.0:
 		global_position = _plant_hold
@@ -230,6 +242,9 @@ func _physics_process(delta: float) -> void:
 	elif _is_local_driver() and not _in_match():
 		throttle = _drive_axis(Controls.key_back(), Controls.key_forward())
 		steer = _drive_axis(Controls.key_right(), Controls.key_left())
+	# Planning hunters can face a camper. Throttle stays off so the cart does not roll.
+	if park_throttle:
+		throttle = 0.0
 	if _digging:
 		throttle = 0.0
 		steer = 0.0
@@ -255,7 +270,7 @@ func _physics_process(delta: float) -> void:
 	elif throttle * speed < 0.0:
 		rate = brake_force
 	speed = move_toward(speed, throttle * max_speed, rate * delta)
-	if _digging:
+	if _digging or park_throttle:
 		speed = 0.0
 
 	# Stopped steer still yaws. Reverse keeps the old flip so the nose
@@ -447,6 +462,53 @@ func dig_complete() -> bool:
 
 func has_planted() -> bool:
 	return _planted
+
+
+# The bury is a mesh offset, so the other browser cannot see it on the root pose.
+func plant_net() -> Dictionary:
+	if not _digging and not _planted:
+		return {}
+	return {
+		"dg": 1 if _digging else 0,
+		"pl": 1 if _planted else 0,
+		"dt": _dig_time,
+	}
+
+
+func show_remote_plant(digging: bool, planted: bool, dig_time: float) -> void:
+	if not party_remote:
+		return
+	_remote_plant_on = digging or planted
+	_remote_plant_settled = planted and not digging
+	if digging:
+		_remote_plant_target = clampf(dig_time / 1.4, 0.0, 1.0)
+		_dig_time = dig_time
+	elif planted:
+		_remote_plant_target = 1.0
+		_dig_time = maxf(dig_time, 1.4)
+	else:
+		_remote_plant_target = 0.0
+
+
+func _tick_remote_plant(delta: float) -> void:
+	if not party_remote:
+		return
+	if not _remote_plant_on and _remote_plant_blend <= 0.0:
+		return
+	_remember_visual()
+	_remember_wheels()
+	if not _remote_plant_on:
+		_remote_plant_blend = 0.0
+		_remote_plant_target = 0.0
+		_apply_plant_pose(0.0, true)
+		return
+	if _remote_plant_settled or _remote_plant_target - _remote_plant_blend > 0.35:
+		_remote_plant_blend = _remote_plant_target
+	elif _remote_plant_blend < _remote_plant_target:
+		_remote_plant_blend = minf(_remote_plant_blend + delta / 1.4, _remote_plant_target)
+	if not _remote_plant_settled:
+		_dig_time += delta
+	_apply_plant_pose(_remote_plant_blend, _remote_plant_settled or _remote_plant_blend >= 1.0)
 
 
 func start_dig() -> void:
@@ -1252,6 +1314,9 @@ func _add_ugc_tools() -> void:
 func _drive_axis(negative_key: Key, positive_key: Key) -> float:
 	# Physical keys only. Arrow keys are the orbit, so the ui_* actions
 	# (which bind WASD and the arrows together) must not drive the cart.
+	# One key on both sides of an axis would cancel itself and freeze the cart.
+	if int(positive_key) != KEY_NONE and int(positive_key) == int(negative_key):
+		return 1.0 if Input.is_physical_key_pressed(positive_key) else 0.0
 	var positive := Input.is_physical_key_pressed(positive_key)
 	var negative := Input.is_physical_key_pressed(negative_key)
 	return float(positive) - float(negative)
@@ -1714,6 +1779,32 @@ func _place_drive_camera() -> void:
 		_drive_camera.look_at(pivot, Vector3.UP)
 
 
+# A live player who never finished loading stays in the match as a puppet.
+# Their body is on the camera mask, and a cart parked on the hunter would
+# pin the orbit against that body.
+func _camera_excludes() -> Array[RID]:
+	var skip: Array[RID] = []
+	var mine := get_rid()
+	if mine.is_valid():
+		skip.append(mine)
+	var tree := get_tree()
+	if tree == null:
+		return skip
+	var scene := tree.current_scene
+	if scene == null:
+		return skip
+	for child in scene.get_children():
+		if child == self or not (child is CollisionObject3D):
+			continue
+		if not bool(child.get("party_remote")):
+			continue
+		var body := child as CollisionObject3D
+		var rid := body.get_rid()
+		if rid.is_valid():
+			skip.append(rid)
+	return skip
+
+
 func _camera_clear_point(pivot: Vector3, desired: Vector3) -> Vector3:
 	var motion := desired - pivot
 	var distance := motion.length()
@@ -1729,7 +1820,7 @@ func _camera_clear_point(pivot: Vector3, desired: Vector3) -> Vector3:
 	params.transform = Transform3D(Basis.IDENTITY, pivot)
 	params.motion = motion
 	params.collision_mask = _CAMERA_OCCLUDER_MASK
-	params.exclude = [get_rid()]
+	params.exclude = _camera_excludes()
 	params.collide_with_areas = false
 	var fractions := world.direct_space_state.cast_motion(params)
 	if fractions.size() < 2 or fractions[0] >= 0.999:
